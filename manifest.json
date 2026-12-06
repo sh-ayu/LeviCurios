@@ -1,0 +1,9 @@
+{
+  "name": "${modName}",
+  "entry": "${modFile}",
+  "version": "1.0.0",
+  "type": "native",
+  "platform": "${modPlatform}",
+  "description": "Universal accessory slots library (Curios/Trinkets-style) for LeviLamina client and server.",
+  "author": "sh-ayu"
+}
