@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <format>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -23,6 +24,8 @@
 #include "ll/api/service/Bedrock.h"
 #include "mc/client/game/ClientInstance.h"
 #include "mc/client/gui/GuiData.h"
+#include "mc/client/gui/controls/UIControl.h"
+#include "mc/client/gui/controls/VisualTree.h"
 #include "mc/client/gui/screens/ScreenView.h"
 #include "mc/client/gui/screens/UIScene.h"
 #include "mc/client/renderer/screen/MinecraftUIRenderContext.h"
@@ -250,8 +253,94 @@ void clearHitLayout() {
     gLayout = {};
 }
 
+struct InventoryAnchors {
+    bool   valid{false};
+    UiRect invRect{};
+    UiRect playerBox{};
+    bool   hasRecipeBook{false};
+    UiRect recipeBookRect{};
+};
+
+std::optional<UiRect> readControlRect(::UIControl const* ctrl) {
+    if (!ctrl || !ctrl->mIsVisibleInTree) return std::nullopt;
+    auto sz = ctrl->mSize.get();
+    if (sz.x <= 1.0f || sz.y <= 1.0f) return std::nullopt;
+
+    glm::vec2 pos{0.0f, 0.0f};
+    if (!ctrl->mCachedPositionDirty) {
+        pos = ctrl->mCachedPosition.get();
+    } else {
+        ::UIControl const* cur = ctrl;
+        int                hop = 0;
+        while (cur && hop++ < 32) {
+            pos += cur->mParentRelativePosition.get();
+            auto parent = cur->mParent.lock();
+            cur         = parent.get();
+        }
+    }
+    return UiRect{pos.x, pos.y, sz.x, sz.y};
+}
+
+InventoryAnchors resolveInventoryAnchors(::ScreenView& view, UiRect screen) {
+    InventoryAnchors out{};
+
+    auto const& tree = view.mVisualTree.get();
+    if (!tree) {
+        // Fallback when visual tree is unavailable
+        constexpr float kInvW = 176.0f;
+        constexpr float kInvH = 166.0f;
+        float           lx    = std::floor((screen.w - kInvW) * 0.5f);
+        float           ty    = std::floor((screen.h - kInvH) * 0.5f);
+        out.valid             = true;
+        out.invRect           = {lx, ty, kInvW, kInvH};
+        out.playerBox         = {lx + 26.0f, ty + 8.0f, 52.0f, 70.0f};
+        return out;
+    }
+
+    auto findVisible = [&](std::string const& name) -> std::optional<UiRect> {
+        auto ctrl = tree->getControlByName(name, true);
+        return readControlRect(ctrl.get());
+    };
+
+    auto invRect   = findVisible("player_inventory");
+    auto playerBg  = findVisible("player_bg");
+    if (!playerBg) playerBg = findVisible("player_preview_border");
+    auto armorPanel = findVisible("player_armor_panel");
+    auto recipeBook = findVisible("recipe_book");
+
+    // In creative-only inventory tabs where survival player_inventory & player_bg are hidden, stay hidden.
+    if (!invRect && !playerBg && !armorPanel) {
+        return out;
+    }
+
+    if (invRect) {
+        out.invRect = *invRect;
+    } else if (armorPanel) {
+        out.invRect = {armorPanel->x, armorPanel->y, 176.0f, 166.0f};
+    } else {
+        out.invRect = {playerBg->x - 26.0f, playerBg->y - 8.0f, 176.0f, 166.0f};
+    }
+
+    if (playerBg) {
+        out.playerBox = *playerBg;
+    } else if (armorPanel) {
+        out.playerBox = {armorPanel->x + 26.0f, armorPanel->y + 8.0f, 52.0f, 70.0f};
+    } else {
+        out.playerBox = {out.invRect.x + 26.0f, out.invRect.y + 8.0f, 52.0f, 70.0f};
+    }
+
+    if (recipeBook && recipeBook->w > 24.0f && recipeBook->x < out.invRect.x) {
+        out.hasRecipeBook  = true;
+        out.recipeBookRect = *recipeBook;
+    }
+
+    out.valid = true;
+    return out;
+}
+
 void renderCuriosInventoryUi(
     NativePainter&            p,
+    ::ScreenView&             view,
     UiRect                    screen,
     OverlayModel const&       model,
     core::CuriosConfig const& cfg
@@ -262,16 +351,17 @@ void renderCuriosInventoryUi(
         return;
     }
 
+    auto anchors = resolveInventoryAnchors(view, screen);
+    if (!anchors.valid) {
+        clearHitLayout();
+        closePicker();
+        return;
+    }
+
     float mx        = gMouseX.load(std::memory_order_relaxed);
     float my        = gMouseY.load(std::memory_order_relaxed);
     bool  panelOpen = gPanelOpen.load(std::memory_order_relaxed);
     bool  onRight   = (cfg.panelSide == "right");
-
-    // Vanilla classic survival inventory metrics (176x166 centered)
-    constexpr float kInvW = 176.0f;
-    constexpr float kInvH = 166.0f;
-    float           invLeft = std::floor((screen.w - kInvW) * 0.5f);
-    float           invTop  = std::floor((screen.h - kInvH) * 0.5f);
 
     int equippedCount = 0;
     for (auto const& s : model.slots) {
@@ -285,15 +375,15 @@ void renderCuriosInventoryUi(
     bool        hasTip = false;
     std::string tipTitle, tipTag, tipSummary, tipMod, tipHint;
 
-    // 1. Curios toggle button (small vanilla button at top-left of player model box, faithful to Curios API)
+    // 1. Curios toggle button anchored directly to the live player preview box (follows recipe book shifts 1:1)
     constexpr float kBtnSize = 14.0f;
     float           btnX     = std::clamp(
-        std::floor(invLeft + 26.0f + static_cast<float>(cfg.buttonOffsetX)),
+        std::floor(anchors.playerBox.x + 2.0f + static_cast<float>(cfg.buttonOffsetX)),
         2.0f,
         std::max(2.0f, screen.w - kBtnSize - 2.0f)
     );
     float btnY = std::clamp(
-        std::floor(invTop + 9.0f + static_cast<float>(cfg.buttonOffsetY)),
+        std::floor(anchors.playerBox.y + 2.0f + static_cast<float>(cfg.buttonOffsetY)),
         2.0f,
         std::max(2.0f, screen.h - kBtnSize - 2.0f)
     );
@@ -341,11 +431,26 @@ void renderCuriosInventoryUi(
         float panelW  = kPad * 2.0f + gridW + scrollW;
         float panelH  = kPad * 2.0f + gridH;
 
-        float px = onRight
-                     ? std::min(screen.w - panelW - 2.0f, std::floor(invLeft + kInvW + 1.0f + static_cast<float>(cfg.panelOffsetX)))
-                     : std::max(2.0f, std::floor(invLeft - panelW - 1.0f + static_cast<float>(cfg.panelOffsetX)));
+        float px = 0.0f;
+        if (onRight) {
+            px = std::min(
+                screen.w - panelW - 2.0f,
+                std::floor(anchors.invRect.right() + 2.0f + static_cast<float>(cfg.panelOffsetX))
+            );
+        } else {
+            // Attach neatly to the left of the active inventory block (or recipe book if open); auto-flip right if clipped
+            float leftEdge = anchors.hasRecipeBook ? anchors.recipeBookRect.x : anchors.invRect.x;
+            float desiredX = std::floor(leftEdge - panelW - 2.0f + static_cast<float>(cfg.panelOffsetX));
+            if (desiredX < 2.0f) {
+                desiredX = std::min(
+                    screen.w - panelW - 2.0f,
+                    std::floor(anchors.invRect.right() + 2.0f + static_cast<float>(cfg.panelOffsetX))
+                );
+            }
+            px = std::max(2.0f, desiredX);
+        }
         float py = std::clamp(
-            std::floor(invTop + static_cast<float>(cfg.panelOffsetY)),
+            std::floor(anchors.invRect.y + static_cast<float>(cfg.panelOffsetY)),
             2.0f,
             std::max(2.0f, screen.h - panelH - 2.0f)
         );
@@ -814,7 +919,7 @@ void installCuriosOverlay() {
 
         auto screenName = ci->getScreenName();
         if (isInventoryLikeScreen(screenName) && !ci->getMouseGrabbed()) {
-            renderCuriosInventoryUi(painter, screen, model, cfg);
+            renderCuriosInventoryUi(painter, view, screen, model, cfg);
         } else {
             clearHitLayout();
             closePicker();
