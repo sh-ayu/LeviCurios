@@ -13,8 +13,9 @@
 - [x] LeviMC カタログ重複なし確認（全165件）および SDK API 一次確認
 - [x] 公開ヘッダ (`include/levicurios/CAbi.h`, `include/levicurios/Api.hpp`)・Core・Server Manager・Net・Commands・Client Overlay 実装
 - [x] ホスト単体テスト (`levicurios_tests`: `Api.hpp` コンパイル＆ヌル安全性・スロット動的解決・NBT/休眠保護・ワールド分離・設定後方互換すべてパス、警告0)
-- [x] `client` ビルド成功（警告0・エラー0、SHA-256: `9C342F7E3322DBA3E67F30F87A229497AA91B9D10B71CECF3BFB8097F63A65C7`、`levi_curios_get_api` / `ll_memory_operator_overrided` / `ll_mod_load` エクスポート確認）
-- [x] `server` (BDS) ビルド成功（警告0・エラー0、SHA-256: `089D98DF7D4A930C895A92E8A858B0AC23C5838CF33C38F14D7C2645B842566D`、エクスポート確認）
+- [x] 本家 Curios API 忠実 UI へ刷新（バニラ `#C6C6C6` 丸角ベベル窓・18×18 凹みスロット・プレイヤー枠左上の開閉ボタン・10部位ピクセルシルエット・バニラ風スクロールバー・方式A スロットクリック選択ポップアップ・HUD ミニバー既定 OFF）
+- [x] `client` ビルド成功（警告0・エラー0、SHA-256: `6C4AA72C76138277C3B18392EB8E4CB99DA3B7606FEAF881F6322101342589A7`、`levi_curios_get_api` / `ll_memory_operator_overrided` / `ll_mod_load` エクスポート確認）
+- [x] `server` (BDS) ビルド成功（警告0・エラー0、SHA-256: `0CBA538BF0F5F4D226641BED73300CA3917241D6C9F3DCAD72F79D0A051AE8F5`、エクスポート確認）
 - [x] `マイ1.26.60.05インスタンス\mods\LeviCurios` へ配置し SHA-256 一致を確認
 
 ## 未確認（残確認項目）

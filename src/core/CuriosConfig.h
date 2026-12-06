@@ -20,9 +20,13 @@ struct CuriosConfig {
     // Client UI & controls (kept in shared config for singleplayer/client compatibility)
     int         openMenuKeyVk{0x4B}; // 'K'
     bool        enableClientOverlay{true};
-    bool        showEquippedHud{true};
-    std::string panelSide{"left"};   // "left" or "right"
-    int         maxVisibleSlots{8};  // scroll inside panel when active slots exceed this
+    bool        showEquippedHud{false}; // Vanilla Curios has no HUD bar by default
+    std::string panelSide{"left"};      // "left" or "right"
+    int         maxVisibleSlots{8};     // rows per column before scrolling
+    int         buttonOffsetX{0};       // fine-tune Curios toggle button X
+    int         buttonOffsetY{0};       // fine-tune Curios toggle button Y
+    int         panelOffsetX{0};        // fine-tune Curios panel X
+    int         panelOffsetY{0};        // fine-tune Curios panel Y
 
     [[nodiscard]] nlohmann::json toJson() const;
     static CuriosConfig          fromJson(nlohmann::json const& j);

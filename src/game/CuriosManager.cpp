@@ -893,25 +893,30 @@ nlohmann::json CuriosManager::buildSyncPayload(
     nlohmann::json bagArr = nlohmann::json::array();
     auto&          inv    = player.getInventory();
     int            invSz  = std::min(inv.getContainerSize(), 36);
-    for (int s = 0; s < invSz && bagArr.size() < 20; ++s) {
+    for (int s = 0; s < invSz && bagArr.size() < 36; ++s) {
         auto const& st = inv.getItem(s);
         if (st.isNull()) continue;
         auto def = mRegistry.findItem(st.getTypeName());
         if (!def) continue;
 
-        std::string slotLabel = "装飾";
+        std::string    slotLabel = "装飾";
+        nlohmann::json compatArr = nlohmann::json::array();
         if (!def->compatibleSlots.empty()) {
             slotLabel = slotLabelFor(mRegistry, cfg, def->compatibleSlots.front(), 0);
+            for (auto const& cs : def->compatibleSlots) {
+                compatArr.push_back(cs);
+            }
         }
         bagArr.push_back({
-            {"invSlot",   s               },
-            {"itemId",    def->itemId     },
-            {"name",      def->displayName},
-            {"nameEn",    def->displayNameEn},
-            {"summary",   def->summary    },
-            {"icon",      def->iconTexture},
-            {"mod",       def->modName    },
-            {"slotLabel", slotLabel       },
+            {"invSlot",         s                   },
+            {"itemId",          def->itemId         },
+            {"name",            def->displayName    },
+            {"nameEn",          def->displayNameEn  },
+            {"summary",         def->summary        },
+            {"icon",            def->iconTexture    },
+            {"mod",             def->modName        },
+            {"slotLabel",       slotLabel           },
+            {"compatibleSlots", std::move(compatArr)},
         });
     }
 

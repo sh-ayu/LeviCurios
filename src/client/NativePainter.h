@@ -63,6 +63,20 @@ public:
     void bevelPanel(UiRect r, UiColor bg, UiColor hi, UiColor lo, UiColor border);
     void recessedSlot(UiRect r, bool hovered, bool activeAccent = false);
 
+    // Vanilla Minecraft classic GUI primitives (faithful to Curios API)
+    void vanillaPanel(UiRect r);
+    void vanillaSlot(UiRect r, bool hovered = false, bool selected = false);
+    void vanillaButton(UiRect r, bool hovered = false, bool active = false);
+    void drawPixelMask(
+        std::string_view const* rows,
+        std::size_t             rowCount,
+        float                   x,
+        float                   y,
+        float                   pixelSize,
+        UiColor                 primary,
+        UiColor                 accent
+    );
+
     void drawIcon(std::string const& texturePath, UiRect r, float alpha = 1.0f, UiColor tint = UiColor::hex(0xFFFFFF));
     void drawText(
         std::string_view text,

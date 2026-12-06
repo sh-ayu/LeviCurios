@@ -162,6 +162,8 @@ void testConfigBackwardCompat() {
     assert(cfg.dropAccessoriesOnDeath == true);
     assert(cfg.allowRightClickEquip == true); // default preserved
     assert(cfg.openMenuKeyVk == 0x4B);        // default preserved
+    assert(cfg.showEquippedHud == false);     // vanilla Curios default: no HUD bar
+    assert(cfg.buttonOffsetX == 0 && cfg.buttonOffsetY == 0);
     assert(cfg.panelSide == "right");
     assert(cfg.slotOverrides.at("ring") == 4u);
     assert(cfg.slotOverrides.at("invalid") == 32u); // clamped

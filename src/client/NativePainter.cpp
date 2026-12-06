@@ -128,6 +128,129 @@ void NativePainter::recessedSlot(UiRect r, bool hovered, bool activeAccent) {
     }
 }
 
+void NativePainter::vanillaPanel(UiRect r) {
+    if (r.w < 8.0f || r.h < 8.0f) return;
+    float x = std::floor(r.x);
+    float y = std::floor(r.y);
+    float w = std::floor(r.w);
+    float h = std::floor(r.h);
+
+    auto const kBlack = UiColor::hex(0x000000, 1.0f);
+    auto const kWhite = UiColor::hex(0xFFFFFF, 1.0f);
+    auto const kBody  = UiColor::hex(0xC6C6C6, 1.0f);
+    auto const kDark  = UiColor::hex(0x555555, 1.0f);
+
+    // Classic Minecraft rounded-corner 1px black outer border
+    fillRect({x + 2.0f, y, w - 4.0f, 1.0f}, kBlack);
+    fillRect({x + 2.0f, y + h - 1.0f, w - 4.0f, 1.0f}, kBlack);
+    fillRect({x, y + 2.0f, 1.0f, h - 4.0f}, kBlack);
+    fillRect({x + w - 1.0f, y + 2.0f, 1.0f, h - 4.0f}, kBlack);
+    // 4 inner corner black pixels
+    fillRect({x + 1.0f, y + 1.0f, 1.0f, 1.0f}, kBlack);
+    fillRect({x + w - 2.0f, y + 1.0f, 1.0f, 1.0f}, kBlack);
+    fillRect({x + 1.0f, y + h - 2.0f, 1.0f, 1.0f}, kBlack);
+    fillRect({x + w - 2.0f, y + h - 2.0f, 1.0f, 1.0f}, kBlack);
+
+    // Main #C6C6C6 fill (inside outer border)
+    fillRect({x + 1.0f, y + 2.0f, w - 2.0f, h - 4.0f}, kBody);
+    fillRect({x + 2.0f, y + 1.0f, w - 4.0f, h - 2.0f}, kBody);
+
+    // Top-left 2px #FFFFFF bevel highlight
+    fillRect({x + 2.0f, y + 1.0f, w - 5.0f, 2.0f}, kWhite);
+    fillRect({x + 1.0f, y + 2.0f, 2.0f, h - 5.0f}, kWhite);
+    fillRect({x + 3.0f, y + 3.0f, 1.0f, 1.0f}, kWhite);
+
+    // Bottom-right 2px #555555 bevel shadow
+    fillRect({x + 3.0f, y + h - 3.0f, w - 5.0f, 2.0f}, kDark);
+    fillRect({x + w - 3.0f, y + 3.0f, 2.0f, h - 5.0f}, kDark);
+    fillRect({x + w - 4.0f, y + h - 4.0f, 1.0f, 1.0f}, kDark);
+
+    // Neutral #C6C6C6 bevel transition pixels at top-right and bottom-left corners
+    fillRect({x + w - 3.0f, y + 1.0f, 1.0f, 2.0f}, kBody);
+    fillRect({x + w - 2.0f, y + 2.0f, 1.0f, 1.0f}, kBody);
+    fillRect({x + 1.0f, y + h - 3.0f, 2.0f, 1.0f}, kBody);
+    fillRect({x + 2.0f, y + h - 2.0f, 1.0f, 1.0f}, kBody);
+}
+
+void NativePainter::vanillaSlot(UiRect r, bool hovered, bool selected) {
+    float x = std::floor(r.x);
+    float y = std::floor(r.y);
+    float w = std::floor(r.w);
+    float h = std::floor(r.h);
+
+    // Classic Minecraft 18x18 recessed inventory slot (#8B8B8B with #373737 top-left and #FFFFFF bottom-right)
+    fillRect({x, y, w, h}, UiColor::hex(0x8B8B8B, 1.0f));
+    fillRect({x, y, w - 1.0f, 1.0f}, UiColor::hex(0x373737, 1.0f));
+    fillRect({x, y + 1.0f, 1.0f, h - 2.0f}, UiColor::hex(0x373737, 1.0f));
+    fillRect({x + 1.0f, y + h - 1.0f, w - 1.0f, 1.0f}, UiColor::hex(0xFFFFFF, 1.0f));
+    fillRect({x + w - 1.0f, y + 1.0f, 1.0f, h - 2.0f}, UiColor::hex(0xFFFFFF, 1.0f));
+
+    if (selected) {
+        outlineRect({x, y, w, h}, UiColor::hex(0xFFFFFF, 0.92f), 1.0f);
+    }
+    if (hovered) {
+        fillRect({x + 1.0f, y + 1.0f, w - 2.0f, h - 2.0f}, UiColor::hex(0xFFFFFF, 0.42f));
+    }
+}
+
+void NativePainter::vanillaButton(UiRect r, bool hovered, bool active) {
+    float x = std::floor(r.x);
+    float y = std::floor(r.y);
+    float w = std::floor(r.w);
+    float h = std::floor(r.h);
+
+    auto const kBorder = hovered ? UiColor::hex(0xFFFFFF, 1.0f) : UiColor::hex(0x000000, 1.0f);
+    auto const kFill   = active  ? UiColor::hex(0xA6A6A6, 1.0f)
+                       : hovered ? UiColor::hex(0xD2D2D2, 1.0f)
+                                 : UiColor::hex(0xC6C6C6, 1.0f);
+    auto const kHi     = active ? UiColor::hex(0x555555, 1.0f) : UiColor::hex(0xFFFFFF, 1.0f);
+    auto const kLo     = active ? UiColor::hex(0xFFFFFF, 1.0f) : UiColor::hex(0x555555, 1.0f);
+
+    fillRect({x, y, w, h}, kFill);
+    outlineRect({x, y, w, h}, kBorder, 1.0f);
+    if (w > 4.0f && h > 4.0f) {
+        fillRect({x + 1.0f, y + 1.0f, w - 2.0f, 1.0f}, kHi);
+        fillRect({x + 1.0f, y + 2.0f, 1.0f, h - 3.0f}, kHi);
+        fillRect({x + 2.0f, y + h - 2.0f, w - 3.0f, 1.0f}, kLo);
+        fillRect({x + w - 2.0f, y + 2.0f, 1.0f, h - 4.0f}, kLo);
+    }
+}
+
+void NativePainter::drawPixelMask(
+    std::string_view const* rows,
+    std::size_t             rowCount,
+    float                   x,
+    float                   y,
+    float                   pixelSize,
+    UiColor                 primary,
+    UiColor                 accent
+) {
+    if (!rows || rowCount == 0 || pixelSize <= 0.0f) return;
+    float bx = std::floor(x);
+    float by = std::floor(y);
+    for (std::size_t r = 0; r < rowCount; ++r) {
+        auto        row = rows[r];
+        std::size_t c   = 0;
+        while (c < row.size()) {
+            char ch = row[c];
+            if (ch != '#' && ch != '+') {
+                ++c;
+                continue;
+            }
+            std::size_t start = c;
+            while (c < row.size() && row[c] == ch) ++c;
+            UiColor col = (ch == '+') ? accent : primary;
+            fillRect(
+                {bx + static_cast<float>(start) * pixelSize,
+                 by + static_cast<float>(r) * pixelSize,
+                 static_cast<float>(c - start) * pixelSize,
+                 pixelSize},
+                col
+            );
+        }
+    }
+}
+
 void NativePainter::drawIcon(std::string const& texturePath, UiRect r, float alpha, UiColor tint) {
     if (r.empty() || texturePath.empty() || alpha <= 0.0f) return;
     auto it = mTextures.find(texturePath);

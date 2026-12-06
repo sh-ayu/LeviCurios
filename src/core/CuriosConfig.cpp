@@ -20,6 +20,10 @@ nlohmann::json CuriosConfig::toJson() const {
         {"showEquippedHud",        showEquippedHud       },
         {"panelSide",              panelSide             },
         {"maxVisibleSlots",        maxVisibleSlots       },
+        {"buttonOffsetX",          buttonOffsetX         },
+        {"buttonOffsetY",          buttonOffsetY         },
+        {"panelOffsetX",           panelOffsetX          },
+        {"panelOffsetY",           panelOffsetY          },
     };
 }
 
@@ -46,6 +50,10 @@ CuriosConfig CuriosConfig::fromJson(nlohmann::json const& j) {
     auto side               = j.value("panelSide", cfg.panelSide);
     cfg.panelSide           = (side == "right") ? "right" : "left";
     cfg.maxVisibleSlots     = std::clamp(j.value("maxVisibleSlots", cfg.maxVisibleSlots), 4, 20);
+    cfg.buttonOffsetX       = std::clamp(j.value("buttonOffsetX", cfg.buttonOffsetX), -300, 300);
+    cfg.buttonOffsetY       = std::clamp(j.value("buttonOffsetY", cfg.buttonOffsetY), -300, 300);
+    cfg.panelOffsetX        = std::clamp(j.value("panelOffsetX", cfg.panelOffsetX), -300, 300);
+    cfg.panelOffsetY        = std::clamp(j.value("panelOffsetY", cfg.panelOffsetY), -300, 300);
     return cfg;
 }
 
