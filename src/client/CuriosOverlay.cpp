@@ -59,6 +59,7 @@ struct SyncedSlot {
 struct SyncedBagItem {
     int                      invSlot{-1};
     std::string              itemId;
+    std::string              icon;
     std::vector<std::string> compatibleSlots;
 };
 
@@ -314,6 +315,46 @@ InventoryAnchors resolveInventoryAnchors(::ScreenView& view, UiRect screen) {
     return out;
 }
 
+bool canItemEquipInSlotType(std::string_view itemId, std::string_view slotType) {
+    if (itemId.empty() || slotType.empty()) return false;
+    std::lock_guard lock(gModelMutex);
+    for (auto const& b : gModel.bag) {
+        if (b.itemId == itemId) {
+            return std::find(b.compatibleSlots.begin(), b.compatibleSlots.end(), slotType) != b.compatibleSlots.end();
+        }
+    }
+    // Fallback: check local registry directly (singleplayer / local client registration)
+    if (auto def = game::CuriosManager::instance().registry().findItem(itemId)) {
+        return std::find(def->compatibleSlots.begin(), def->compatibleSlots.end(), slotType)
+            != def->compatibleSlots.end();
+    }
+    return false;
+}
+
+std::string resolveIconPathForItem(OverlayModel const& model, std::string_view itemId) {
+    if (itemId.empty()) return {};
+    for (auto const& b : model.bag) {
+        if (b.itemId == itemId && !b.icon.empty()) return b.icon;
+    }
+    for (auto const& s : model.slots) {
+        if (s.occupied && s.itemId == itemId && !s.icon.empty()) return s.icon;
+    }
+    if (auto def = game::CuriosManager::instance().registry().findItem(itemId)) {
+        if (!def->iconTexture.empty()) return def->iconTexture;
+    }
+    // Generic fallback for vanilla/modded items: "ns:name" -> "textures/items/name"
+    auto colon = itemId.find(':');
+    auto name  = (colon != std::string_view::npos) ? itemId.substr(colon + 1) : itemId;
+    if (!name.empty()) {
+        return "textures/items/" + std::string(name);
+    }
+    return {};
+}
+
+bool rectsOverlap(UiRect a, UiRect b) noexcept {
+    return a.x < b.right() && a.right() > b.x && a.y < b.bottom() && a.bottom() > b.y;
+}
+
 // Returns true if the hovered player inventory item is a registered accessory with an open compatible Curios slot.
 bool canQuickShiftEquip(int invSlot, std::string_view itemId) {
     if (invSlot < 0 || itemId.empty()) return false;
@@ -370,7 +411,8 @@ void renderCuriosInventoryUi(
     float my        = gMouseY.load(std::memory_order_relaxed);
     bool  panelOpen = gPanelOpen.load(std::memory_order_relaxed);
     bool  onRight   = (cfg.panelSide == "right");
-    bool  hasCursor = InventoryBridge::instance().snapshot().hasCursorItem;
+    auto  bridge    = InventoryBridge::instance().snapshot();
+    bool  hasCursor = bridge.hasCursorItem;
 
     int equippedCount = 0;
     for (auto const& s : model.slots) {
@@ -558,6 +600,31 @@ void renderCuriosInventoryUi(
         p.flushAll();
     }
 
+    // Re-render held cursor item in front of the Curios panel so dragged items never hide behind our overlay
+    if (hasCursor && !bridge.cursorItemId.empty()) {
+        UiRect cursorRect{std::floor(mx - 8.0f), std::floor(my - 8.0f), 16.0f, 16.0f};
+        bool   overlapsUi = rectsOverlap(cursorRect, newLayout.buttonRect)
+                         || (newLayout.panelVisible && rectsOverlap(cursorRect, newLayout.panelRect));
+        if (overlapsUi) {
+            auto iconPath = resolveIconPathForItem(model, bridge.cursorItemId);
+            if (!iconPath.empty()) {
+                p.drawIcon(iconPath, cursorRect, 1.0f);
+                if (bridge.cursorCount > 1) {
+                    p.drawText(
+                        std::to_string(bridge.cursorCount),
+                        cursorRect.right(),
+                        cursorRect.bottom() - 8.0f,
+                        UiColor::hex(0xFFFFFF),
+                        0.85f,
+                        true,
+                        Align::Right
+                    );
+                }
+                p.flushAll();
+            }
+        }
+    }
+
     std::lock_guard lock(gLayoutMutex);
     gLayout = std::move(newLayout);
 }
@@ -653,7 +720,23 @@ void handleMouseInput(ll::event::input::MouseInputEvent& ev) {
     if (action == ::MouseAction::ActionLeft) {
         bool prev = gLeftDown.exchange(isDown, std::memory_order_acq_rel);
         ev.cancel(); // Also prevents vanilla from interpreting panel clicks as outside-inventory item drops.
-        if (!isDown || prev) return;
+
+        auto bridge = InventoryBridge::instance().snapshot();
+
+        // Support drag-and-drop release onto a Curios slot while holding an item on cursor
+        if (!isDown) {
+            if (prev && bridge.hasCursorItem) {
+                for (auto const& t : snap.targets) {
+                    if (t.kind != HitKind::CurioSlot || !t.rect.contains(mx, my)) continue;
+                    if (t.occupied && bridge.cursorCount > 1) return;
+                    if (!canItemEquipInSlotType(bridge.cursorItemId, t.slotType)) return;
+                    InventoryBridge::instance().queuePlaceAndEquip(t.slotType, t.slotIndex);
+                    return;
+                }
+            }
+            return;
+        }
+        if (prev) return;
 
         for (auto const& t : snap.targets) {
             if (t.kind == HitKind::TogglePanelBtn && t.rect.contains(mx, my)) {
@@ -667,14 +750,21 @@ void handleMouseInput(ll::event::input::MouseInputEvent& ev) {
         }
 
         for (auto const& t : snap.targets) {
-            if (t.kind == HitKind::CurioSlot && t.rect.contains(mx, my)) {
-                net::sendActionToServer({
-                    {"action", "slot_click" },
-                    {"slot",   t.slotKey    },
-                    {"shift",  isShiftDown()},
-                });
+            if (t.kind != HitKind::CurioSlot || !t.rect.contains(mx, my)) continue;
+            if (bridge.hasCursorItem) {
+                if (t.occupied && bridge.cursorCount > 1) return;
+                if (!canItemEquipInSlotType(bridge.cursorItemId, t.slotType)) return;
+                InventoryBridge::instance().queuePlaceAndEquip(t.slotType, t.slotIndex);
                 return;
             }
+            if (t.occupied) {
+                if (isShiftDown()) {
+                    net::sendActionToServer({{"action", "unequip"}, {"slot", t.slotKey}, {"quiet", true}});
+                } else {
+                    net::sendActionToServer({{"action", "unequip_to_cursor"}, {"slot", t.slotKey}});
+                }
+            }
+            return;
         }
         return;
     }
@@ -726,6 +816,7 @@ void updateOverlaySyncState(nlohmann::json const& payload) {
             SyncedBagItem b;
             b.invSlot = entry.value("invSlot", -1);
             b.itemId  = entry.value("itemId", std::string{});
+            b.icon    = entry.value("icon", std::string{});
             if (auto cit = entry.find("compatibleSlots"); cit != entry.end() && cit->is_array()) {
                 for (auto const& cs : *cit) {
                     if (cs.is_string()) b.compatibleSlots.push_back(cs.get<std::string>());

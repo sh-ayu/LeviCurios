@@ -10,15 +10,10 @@
 #include "ll/api/service/Bedrock.h"
 #include "mc/deps/nbt/CompoundTag.h"
 #include "mc/deps/nbt/Tag.h"
-#include "mc/network/packet/InventorySlotPacket.h"
-#include "mc/network/packet/InventorySlotPacketPayload.h"
-#include "mc/world/ContainerID.h"
 #include "mc/world/PlayerUIContainer.h"
 #include "mc/world/actor/player/Inventory.h"
 #include "mc/world/actor/player/Player.h"
 #include "mc/world/actor/player/PlayerUISlot.h"
-#include "mc/world/containers/ContainerEnumName.h"
-#include "mc/world/containers/FullContainerName.h"
 #include "mc/world/item/ItemStack.h"
 #include "mc/world/item/SaveContext.h"
 #include "mc/world/item/SaveContextFactory.h"
@@ -39,19 +34,17 @@ std::string slotLabelFor(core::CuriosRegistry const& reg, core::CuriosConfig con
     return core::CuriosRegistry::makeSlotKey(slotType, index);
 }
 
-void setPlayerCursorAndSync(::Player& player, ::ItemStack const& nextCursor) {
-    player.setPlayerUIItem(::PlayerUISlot::CursorSelected, nextCursor, true);
-    ::FullContainerName fullName{};
-    fullName.mName = ::ContainerEnumName::CursorContainer;
-    ::InventorySlotPacketPayload payload(
-        ::ContainerID::PlayerOnlyUi,
-        static_cast<int>(::PlayerUISlot::CursorSelected),
-        nextCursor,
-        fullName,
-        ::ItemStack::EMPTY_ITEM()
-    );
-    ::InventorySlotPacket pkt(std::move(payload));
-    player.sendNetworkPacket(pkt);
+int findEmptyPlayerInvSlot(::Player& player) {
+    auto& inv  = player.getInventory();
+    int   size = std::min(inv.getContainerSize(), 36);
+    // Prefer main inventory (9..35) first so hotbar isn't cluttered, then hotbar (0..8)
+    for (int i = 9; i < size; ++i) {
+        if (inv.getItem(i).isNull()) return i;
+    }
+    for (int i = 0; i < std::min(size, 9); ++i) {
+        if (inv.getItem(i).isNull()) return i;
+    }
+    return -1;
 }
 
 } // namespace
@@ -506,7 +499,8 @@ bool CuriosManager::equipFromInventorySlot(
     std::string_view targetSlot,
     std::int32_t     targetIndex,
     bool             onlyIfEmpty,
-    bool             quiet
+    bool             quiet,
+    bool             pickUpSwapped
 ) {
     auto& inv  = player.getInventory();
     int   size = inv.getContainerSize();
@@ -548,20 +542,41 @@ bool CuriosManager::equipFromInventorySlot(
     ::ItemStack swapped;
     if (!equipStack(player, stack, resolvedSlot, resolvedIndex, &swapped)) return false;
 
+    int         pickUpSlot = -1;
+    std::string pickUpId;
+
     if (stack.mCount > 1) {
         ::ItemStack remaining = stack.clone();
         remaining.remove(1);
         inv.setItem(invSlot, remaining);
         if (!swapped.isNull()) {
-            giveStackToPlayer(player, swapped);
+            int emptySlot = findEmptyPlayerInvSlot(player);
+            if (emptySlot >= 0) {
+                inv.setItem(emptySlot, swapped);
+                if (pickUpSwapped) {
+                    pickUpSlot = emptySlot;
+                    pickUpId   = swapped.getTypeName();
+                }
+            } else {
+                giveStackToPlayer(player, swapped);
+            }
         }
     } else if (!swapped.isNull()) {
         inv.setItem(invSlot, swapped);
+        if (pickUpSwapped) {
+            pickUpSlot = invSlot;
+            pickUpId   = swapped.getTypeName();
+        }
     } else {
         inv.setItem(invSlot, ::ItemStack::EMPTY_ITEM());
     }
     player.sendInventory(false);
-    syncPlayerState(player, true);
+
+    if (pickUpSlot >= 0 && !pickUpId.empty()) {
+        syncPlayerStateWithPickUp(player, pickUpSlot, pickUpId);
+    } else {
+        syncPlayerState(player, true);
+    }
 
     if (!quiet) {
         player.sendMessage(std::format("§a[LeviCurios] §f{}§7 を装備しました。", def->displayName));
@@ -569,45 +584,9 @@ bool CuriosManager::equipFromInventorySlot(
     return true;
 }
 
-bool CuriosManager::handleSlotClick(::Player& player, std::string_view slotType, std::uint32_t index, bool shift) {
+bool CuriosManager::unequipToCursor(::Player& player, std::string_view slotType, std::uint32_t index) {
     ensureWorldContext();
 
-    if (shift) {
-        return unequipSlot(player, slotType, index, true);
-    }
-
-    ::ItemStack cursor =
-        player.mPlayerUIContainer->getItem(static_cast<int>(::PlayerUISlot::CursorSelected)).clone();
-    bool hasCursor = !cursor.isNull() && cursor.mCount > 0;
-
-    if (hasCursor) {
-        bool slotOccupied = false;
-        {
-            std::lock_guard lock(mMutex);
-            auto&           st = getOrLoadLocked(player);
-            slotOccupied       = (st.loadout.get(slotType, index) != nullptr);
-        }
-        // Vanilla armor-slot rule: cannot swap a stack of >1 items into an already-occupied slot.
-        if (slotOccupied && cursor.mCount > 1) return false;
-
-        ::ItemStack swapped;
-        if (!equipStack(player, cursor, slotType, static_cast<std::int32_t>(index), &swapped)) {
-            return false;
-        }
-
-        if (cursor.mCount > 1) {
-            cursor.remove(1);
-            setPlayerCursorAndSync(player, cursor);
-        } else if (!swapped.isNull()) {
-            setPlayerCursorAndSync(player, swapped);
-        } else {
-            setPlayerCursorAndSync(player, ::ItemStack::EMPTY_ITEM());
-        }
-        syncPlayerState(player, true);
-        return true;
-    }
-
-    // Empty cursor -> pick up equipped item directly onto the mouse cursor (vanilla behavior).
     core::EquippedRecord                existing;
     std::optional<core::RegisteredItem> def;
     {
@@ -639,7 +618,13 @@ bool CuriosManager::handleSlotClick(::Player& player, std::string_view slotType,
         savePlayerLocked(player.getUuid().asString(), st);
     }
 
-    setPlayerCursorAndSync(player, stack);
+    int emptySlot = findEmptyPlayerInvSlot(player);
+    if (emptySlot >= 0) {
+        player.getInventory().setItem(emptySlot, stack);
+        player.sendInventory(false);
+    } else {
+        giveStackToPlayer(player, stack);
+    }
 
     if (def->onUnequip) {
         core::CuriosRegistry::CallbackScope scope(mRegistry);
@@ -648,7 +633,11 @@ bool CuriosManager::handleSlotClick(::Player& player, std::string_view slotType,
         def->onUnequip(def->userData, &player, &ref, &stack);
     }
 
-    syncPlayerState(player, true);
+    if (emptySlot >= 0) {
+        syncPlayerStateWithPickUp(player, emptySlot, existing.itemId);
+    } else {
+        syncPlayerState(player, true);
+    }
     return true;
 }
 
@@ -1082,6 +1071,24 @@ void CuriosManager::syncPlayerState(::Player const& player, bool force) {
     net::sendSyncToPlayer(player, buildSyncPayload(player, loadoutCopy, cfgCopy));
 }
 
+void CuriosManager::syncPlayerStateWithPickUp(::Player const& player, int pickUpInvSlot, std::string_view pickUpItemId) {
+    ensureWorldContext();
+    core::PlayerLoadout loadoutCopy;
+    core::CuriosConfig  cfgCopy;
+    {
+        std::lock_guard lock(mMutex);
+        auto&           st = getOrLoadLocked(player);
+        loadoutCopy        = st.loadout;
+        cfgCopy            = mConfig;
+    }
+    auto payload = buildSyncPayload(player, loadoutCopy, cfgCopy);
+    if (pickUpInvSlot >= 0 && !pickUpItemId.empty()) {
+        payload["pickUpInvSlot"] = pickUpInvSlot;
+        payload["pickUpItemId"]  = std::string(pickUpItemId);
+    }
+    net::sendSyncToPlayer(player, std::move(payload));
+}
+
 void CuriosManager::syncAllOnlinePlayers() {
     auto level = ll::service::getLevel();
     if (!level) return;
@@ -1124,25 +1131,25 @@ void CuriosManager::handleClientAction(::NetworkIdentifier const& netId, nlohman
         equipFromSelectedHand(*player);
         return;
     }
-    if (action == "slot_click") {
+    if (action == "unequip_to_cursor") {
         if (auto parsed = core::CuriosRegistry::parseSlotKey(body.value("slot", std::string{}))) {
-            bool shift = body.value("shift", false);
-            handleSlotClick(*player, parsed->first, parsed->second, shift);
+            unequipToCursor(*player, parsed->first, parsed->second);
         }
         return;
     }
     if (action == "equip_inv") {
-        int          invSlot     = body.value("invSlot", -1);
-        auto         targetType  = body.value("slotType", std::string{});
-        std::int32_t targetIdx   = body.value("slotIndex", -1);
-        bool         onlyIfEmpty = body.value("onlyIfEmpty", false);
-        bool         quiet       = body.value("quiet", false);
-        equipFromInventorySlot(*player, invSlot, targetType, targetIdx, onlyIfEmpty, quiet);
+        int          invSlot       = body.value("invSlot", -1);
+        auto         targetType    = body.value("slotType", std::string{});
+        std::int32_t targetIdx     = body.value("slotIndex", -1);
+        bool         onlyIfEmpty   = body.value("onlyIfEmpty", false);
+        bool         quiet         = body.value("quiet", false);
+        bool         pickUpSwapped = body.value("pickUpSwapped", false);
+        equipFromInventorySlot(*player, invSlot, targetType, targetIdx, onlyIfEmpty, quiet, pickUpSwapped);
         return;
     }
     if (action == "unequip") {
         if (auto parsed = core::CuriosRegistry::parseSlotKey(body.value("slot", std::string{}))) {
-            unequipSlot(*player, parsed->first, parsed->second);
+            unequipSlot(*player, parsed->first, parsed->second, body.value("quiet", false));
         }
         return;
     }

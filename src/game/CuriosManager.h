@@ -79,12 +79,13 @@ public:
     bool equipFromInventorySlot(
         ::Player&        player,
         int              invSlot,
-        std::string_view targetSlot  = {},
-        std::int32_t     targetIndex = -1,
-        bool             onlyIfEmpty = false,
-        bool             quiet       = false
+        std::string_view targetSlot    = {},
+        std::int32_t     targetIndex   = -1,
+        bool             onlyIfEmpty   = false,
+        bool             quiet         = false,
+        bool             pickUpSwapped = false
     );
-    bool handleSlotClick(::Player& player, std::string_view slotType, std::uint32_t index, bool shift);
+    bool unequipToCursor(::Player& player, std::string_view slotType, std::uint32_t index);
     bool unequipSlot(::Player& player, std::string_view slotType, std::uint32_t index, bool quiet = false);
     bool toggleSlot(::Player& player, std::string_view slotType, std::uint32_t index);
     bool toggleByItemId(::Player& player, std::string_view itemId);
@@ -105,6 +106,7 @@ public:
     void handleClientHello(::NetworkIdentifier const& netId, nlohmann::json const& body);
     void handleClientAction(::NetworkIdentifier const& netId, nlohmann::json const& body);
     void syncPlayerState(::Player const& player, bool force = false);
+    void syncPlayerStateWithPickUp(::Player const& player, int pickUpInvSlot, std::string_view pickUpItemId);
     void syncAllOnlinePlayers();
 
 private:
