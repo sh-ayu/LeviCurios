@@ -10,12 +10,14 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <format>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -27,11 +29,17 @@
 #include "ll/api/event/ListenerBase.h"
 #include "ll/api/event/input/MouseInputEvent.h"
 #include "ll/api/event/render/UIRenderEvent.h"
+#include "ll/api/memory/Hook.h"
 #include "ll/api/service/Bedrock.h"
 #include "mc/client/game/ClientInstance.h"
 #include "mc/client/gui/GuiData.h"
+#include "mc/client/gui/controls/CustomRenderComponent.h"
+#include "mc/client/gui/controls/SpriteComponent.h"
+#include "mc/client/gui/controls/TextComponent.h"
 #include "mc/client/gui/controls/UIControl.h"
 #include "mc/client/gui/controls/VisualTree.h"
+#include "mc/client/gui/controls/renderers/InventoryItemRenderer.h"
+#include "mc/client/gui/screens/ComponentRenderBatch.h"
 #include "mc/client/gui/screens/ScreenView.h"
 #include "mc/client/gui/screens/UIScene.h"
 #include "mc/client/renderer/screen/MinecraftUIRenderContext.h"
@@ -114,8 +122,57 @@ std::atomic<bool>      gLeftDown{false};
 std::atomic<bool>      gRightDown{false};
 std::atomic<bool>      gSwallowNextLeftUp{false};
 
+ll::event::ListenerPtr gBeforeRenderListener;
 ll::event::ListenerPtr gRenderListener;
 ll::event::ListenerPtr gMouseListener;
+
+std::atomic<bool> gRenderHooksInstalled{false};
+std::atomic<bool> gRenderHooksActive{false};
+std::atomic<int>  gRenderHookInFlight{0};
+
+struct PendingRenderFrame {
+    bool                        active{false};
+    bool                        rendered{false};
+    bool                        inSharedMesh{false};
+    ::ScreenView*               view{nullptr};
+    ::MinecraftUIRenderContext* ctx{nullptr};
+    OverlayModel                model{};
+    core::CuriosConfig          cfg{};
+};
+
+thread_local PendingRenderFrame gPendingFrame{};
+
+struct RenderHookGuard {
+    RenderHookGuard() noexcept { gRenderHookInFlight.fetch_add(1, std::memory_order_acq_rel); }
+    ~RenderHookGuard() noexcept { gRenderHookInFlight.fetch_sub(1, std::memory_order_acq_rel); }
+};
+
+bool isOverlayForegroundControl(::UIControl const* ctrl) noexcept {
+    std::shared_ptr<::UIControl> holder;
+    int                          hop = 0;
+    while (ctrl && hop++ < 16) {
+        auto const& name = ctrl->mName.get();
+        if (name == "inventory_selected_icon_button" || name == "flying_item_renderer") {
+            return true;
+        }
+        holder = ctrl->mParent.lock();
+        ctrl   = holder.get();
+    }
+    return false;
+}
+
+bool batchContainsOverlayForeground(::ComponentRenderBatch const& batch) noexcept {
+    for (auto* c : batch.mCustomRenderInstances.get()) {
+        if (c && isOverlayForegroundControl(&c->mOwner)) return true;
+    }
+    for (auto* s : batch.mSpriteInstances.get()) {
+        if (s && isOverlayForegroundControl(&s->mOwner)) return true;
+    }
+    for (auto* t : batch.mTextInstances.get()) {
+        if (t && isOverlayForegroundControl(&t->mOwner)) return true;
+    }
+    return false;
+}
 
 bool isInventoryLikeScreen(std::string const& screenName) {
     return screenName.find("inventory_screen") != std::string::npos;
@@ -330,30 +387,6 @@ bool canItemEquipInSlotType(std::string_view itemId, std::string_view slotType) 
             != def->compatibleSlots.end();
     }
     return false;
-}
-
-std::string resolveIconPathForItem(OverlayModel const& model, std::string_view itemId) {
-    if (itemId.empty()) return {};
-    for (auto const& b : model.bag) {
-        if (b.itemId == itemId && !b.icon.empty()) return b.icon;
-    }
-    for (auto const& s : model.slots) {
-        if (s.occupied && s.itemId == itemId && !s.icon.empty()) return s.icon;
-    }
-    if (auto def = game::CuriosManager::instance().registry().findItem(itemId)) {
-        if (!def->iconTexture.empty()) return def->iconTexture;
-    }
-    // Generic fallback for vanilla/modded items: "ns:name" -> "textures/items/name"
-    auto colon = itemId.find(':');
-    auto name  = (colon != std::string_view::npos) ? itemId.substr(colon + 1) : itemId;
-    if (!name.empty()) {
-        return "textures/items/" + std::string(name);
-    }
-    return {};
-}
-
-bool rectsOverlap(UiRect a, UiRect b) noexcept {
-    return a.x < b.right() && a.right() > b.x && a.y < b.bottom() && a.bottom() > b.y;
 }
 
 // Returns true if the hovered player inventory item is a registered accessory with an open compatible Curios slot.
@@ -601,34 +634,90 @@ void renderCuriosInventoryUi(
         p.flushAll();
     }
 
-    // Re-render held cursor item in front of the Curios panel so dragged items never hide behind our overlay
-    if (hasCursor && !bridge.cursorItemId.empty()) {
-        UiRect cursorRect{std::floor(mx - 8.0f), std::floor(my - 8.0f), 16.0f, 16.0f};
-        bool   overlapsUi = rectsOverlap(cursorRect, newLayout.buttonRect)
-                         || (newLayout.panelVisible && rectsOverlap(cursorRect, newLayout.panelRect));
-        if (overlapsUi) {
-            auto iconPath = resolveIconPathForItem(model, bridge.cursorItemId);
-            if (!iconPath.empty()) {
-                p.drawIcon(iconPath, cursorRect, 1.0f);
-                if (bridge.cursorCount > 1) {
-                    p.drawText(
-                        std::to_string(bridge.cursorCount),
-                        cursorRect.right(),
-                        cursorRect.bottom() - 8.0f,
-                        UiColor::hex(0xFFFFFF),
-                        0.85f,
-                        true,
-                        Align::Right
-                    );
-                }
-                p.flushAll();
-            }
-        }
-    }
-
     std::lock_guard lock(gLayoutMutex);
     gLayout = std::move(newLayout);
 }
+
+void flushPendingCuriosBeforeForeground(::MinecraftUIRenderContext& ctx) {
+    if (!gPendingFrame.active || gPendingFrame.rendered || gPendingFrame.inSharedMesh) return;
+    if (gPendingFrame.ctx != &ctx || !gPendingFrame.view) return;
+    // Never interleave with pending vanilla batches or active stencil masks
+    if (!ctx.mImagesToDraw->empty() || !ctx.mTextToDraw->empty()) return;
+    if (ctx.mStencilRef != 0) return;
+
+    gPendingFrame.rendered = true;
+    auto prevSavedClip     = ctx.mSavedOriginalClippingRectangle.get();
+    ctx.saveCurrentClippingRectangle();
+    ctx.setFullClippingRectangle();
+    {
+        NativePainter painter(ctx);
+        auto          screen = painter.screenSize();
+        if (!screen.empty()) {
+            renderCuriosInventoryUi(painter, *gPendingFrame.view, screen, gPendingFrame.model, gPendingFrame.cfg);
+        }
+        painter.flushAll();
+    }
+    ctx.restoreSavedClippingRectangle();
+    ctx.mSavedOriginalClippingRectangle.get() = prevSavedClip;
+}
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-variable"
+
+LL_TYPE_INSTANCE_HOOK(
+    CuriosBeginSharedMeshHook,
+    ll::memory::HookPriority::Normal,
+    MinecraftUIRenderContext,
+    &MinecraftUIRenderContext::$beginSharedMeshBatch,
+    void,
+    ::ComponentRenderBatch& renderBatch
+) {
+    RenderHookGuard guard;
+    if (gRenderHooksActive.load(std::memory_order_acquire) && gPendingFrame.ctx == this) {
+        if (gPendingFrame.active && !gPendingFrame.rendered && !gPendingFrame.inSharedMesh
+            && batchContainsOverlayForeground(renderBatch)) {
+            flushPendingCuriosBeforeForeground(*this);
+        }
+        gPendingFrame.inSharedMesh = true;
+    }
+    origin(renderBatch);
+}
+
+LL_TYPE_INSTANCE_HOOK(
+    CuriosEndSharedMeshHook,
+    ll::memory::HookPriority::Normal,
+    MinecraftUIRenderContext,
+    &MinecraftUIRenderContext::$endSharedMeshBatch,
+    void,
+    ::ComponentRenderBatch& renderBatch
+) {
+    RenderHookGuard guard;
+    origin(renderBatch);
+    if (gPendingFrame.ctx == this) {
+        gPendingFrame.inSharedMesh = false;
+    }
+}
+
+LL_TYPE_INSTANCE_HOOK(
+    CuriosInventoryItemRenderHook,
+    ll::memory::HookPriority::Normal,
+    InventoryItemRenderer,
+    &InventoryItemRenderer::$render,
+    void,
+    ::MinecraftUIRenderContext& renderContext,
+    ::IClientInstance&          client,
+    ::UIControl&                owner,
+    int                         pass
+) {
+    RenderHookGuard guard;
+    if (gRenderHooksActive.load(std::memory_order_acquire) && gPendingFrame.active && !gPendingFrame.rendered
+        && !gPendingFrame.inSharedMesh && gPendingFrame.ctx == &renderContext && isOverlayForegroundControl(&owner)) {
+        flushPendingCuriosBeforeForeground(renderContext);
+    }
+    origin(renderContext, client, owner, pass);
+}
+
+#pragma clang diagnostic pop
 
 void renderHudMiniBar(NativePainter& p, UiRect screen, OverlayModel const& model, core::CuriosConfig const& cfg) {
     if (!cfg.showEquippedHud) return;
@@ -845,7 +934,56 @@ void notifyInventoryScreenOpened() {
 void installCuriosOverlay() {
     auto& bus = ll::event::EventBus::getInstance();
 
+    if (!gRenderHooksInstalled.exchange(true, std::memory_order_acq_rel)) {
+        CuriosBeginSharedMeshHook::hook();
+        CuriosEndSharedMeshHook::hook();
+        CuriosInventoryItemRenderHook::hook();
+    }
+    gRenderHooksActive.store(true, std::memory_order_release);
+
+    gBeforeRenderListener = bus.emplaceListener<ll::event::render::BeforeUIRenderEvent>([](auto& ev) {
+        gPendingFrame = {};
+
+        auto cfg = game::CuriosManager::instance().configSnapshot();
+        if (!cfg.enableClientOverlay) return;
+
+        auto ci = ll::service::getClientInstance();
+        if (!ci || ci->isPreGame()) return;
+
+        auto& view = ev.screenView();
+        if (!view.mHasFocus) return;
+
+        auto& ctx   = ev.uiRenderContext();
+        auto  top   = ci->getTopScreenName();
+        auto  scene = ctx.mCurrentScene.getScreenName();
+        if (!top.empty() && scene != top) return;
+
+        auto screenName = ci->getScreenName();
+        if (!isInventoryLikeScreen(screenName) || ci->getMouseGrabbed()) return;
+
+        auto gui = ci->getGuiData();
+        gInvGuiScale.store(gui->mInvGuiScale, std::memory_order_relaxed);
+
+        OverlayModel model;
+        {
+            std::lock_guard lock(gModelMutex);
+            if (!gModel.connected) return;
+            model = gModel;
+        }
+
+        gPendingFrame.active = true;
+        gPendingFrame.view   = &view;
+        gPendingFrame.ctx    = &ctx;
+        gPendingFrame.model  = std::move(model);
+        gPendingFrame.cfg    = std::move(cfg);
+    });
+
     gRenderListener = bus.emplaceListener<ll::event::render::AfterUIRenderEvent>([](auto& ev) {
+        auto& ctx             = ev.uiRenderContext();
+        bool  alreadyRendered = (gPendingFrame.ctx == &ctx && gPendingFrame.rendered);
+        gPendingFrame         = {};
+        if (alreadyRendered) return;
+
         auto cfg = game::CuriosManager::instance().configSnapshot();
         if (!cfg.enableClientOverlay) {
             clearHitLayout();
@@ -861,9 +999,8 @@ void installCuriosOverlay() {
         auto& view = ev.screenView();
         if (!view.mHasFocus) return;
 
-        auto& ctx   = ev.uiRenderContext();
-        auto  top   = ci->getTopScreenName();
-        auto  scene = ctx.mCurrentScene.getScreenName();
+        auto top   = ci->getTopScreenName();
+        auto scene = ctx.mCurrentScene.getScreenName();
         if (!top.empty() && scene != top) return;
 
         auto gui = ci->getGuiData();
@@ -901,6 +1038,10 @@ void installCuriosOverlay() {
 
 void uninstallCuriosOverlay() {
     auto& bus = ll::event::EventBus::getInstance();
+    if (gBeforeRenderListener) {
+        bus.removeListener(gBeforeRenderListener);
+        gBeforeRenderListener.reset();
+    }
     if (gRenderListener) {
         bus.removeListener(gRenderListener);
         gRenderListener.reset();
@@ -909,6 +1050,18 @@ void uninstallCuriosOverlay() {
         bus.removeListener(gMouseListener);
         gMouseListener.reset();
     }
+
+    gRenderHooksActive.store(false, std::memory_order_release);
+    if (gRenderHooksInstalled.exchange(false, std::memory_order_acq_rel)) {
+        for (int i = 0; i < 200 && gRenderHookInFlight.load(std::memory_order_acquire) > 0; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CuriosInventoryItemRenderHook::unhook();
+        CuriosEndSharedMeshHook::unhook();
+        CuriosBeginSharedMeshHook::unhook();
+    }
+
+    gPendingFrame = {};
     resetOverlayState();
 }
 
