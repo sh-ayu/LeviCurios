@@ -431,18 +431,22 @@ void renderCuriosInventoryUi(
         float panelW  = kPad * 2.0f + gridW + scrollW;
         float panelH  = kPad * 2.0f + gridH;
 
-        float px = 0.0f;
-        if (onRight) {
-            px = std::min(
-                screen.w - panelW - 2.0f,
-                std::floor(anchors.invRect.right() + 2.0f + static_cast<float>(cfg.panelOffsetX))
-            );
+        float px            = 0.0f;
+        bool  placedOnRight = onRight;
+        if (onRight || anchors.hasRecipeBook) {
+            // Right of player_inventory (either explicitly configured or because recipe/creative book occupies the left)
+            placedOnRight  = true;
+            float desiredX = std::floor(anchors.invRect.right() + 2.0f + static_cast<float>(cfg.panelOffsetX));
+            if (desiredX + panelW > screen.w - 2.0f) {
+                desiredX = std::max(2.0f, screen.w - panelW - 2.0f);
+            }
+            px = desiredX;
         } else {
-            // Attach neatly to the left of the active inventory block (or recipe book if open); auto-flip right if clipped
-            float leftEdge = anchors.hasRecipeBook ? anchors.recipeBookRect.x : anchors.invRect.x;
-            float desiredX = std::floor(leftEdge - panelW - 2.0f + static_cast<float>(cfg.panelOffsetX));
+            // Classic Curios placement: directly attached to the left of player_inventory
+            float desiredX = std::floor(anchors.invRect.x - panelW - 2.0f + static_cast<float>(cfg.panelOffsetX));
             if (desiredX < 2.0f) {
-                desiredX = std::min(
+                placedOnRight = true;
+                desiredX      = std::min(
                     screen.w - panelW - 2.0f,
                     std::floor(anchors.invRect.right() + 2.0f + static_cast<float>(cfg.panelOffsetX))
                 );
@@ -590,9 +594,10 @@ void renderCuriosInventoryUi(
                 float popW   = kPad * 2.0f + static_cast<float>(pCols) * kSlot;
                 float popH   = kPad * 2.0f + static_cast<float>(pRows) * kSlot;
 
-                float popX = onRight ? (panel.right() + 2.0f) : (panel.x - popW - 2.0f);
-                if (popX < 2.0f) popX = panel.right() + 2.0f;
-                if (popX + popW > screen.w - 2.0f) popX = std::max(2.0f, screen.w - popW - 2.0f);
+                float popX = placedOnRight ? (panel.right() + 2.0f) : (panel.x - popW - 2.0f);
+                if (placedOnRight && popX + popW > screen.w - 2.0f) popX = panel.x - popW - 2.0f;
+                if (!placedOnRight && popX < 2.0f) popX = panel.right() + 2.0f;
+                popX = std::clamp(popX, 2.0f, std::max(2.0f, screen.w - popW - 2.0f));
                 float popY = std::clamp(
                     std::floor(pickerAnchorRect.y - kPad),
                     2.0f,

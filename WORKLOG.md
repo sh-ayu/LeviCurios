@@ -13,8 +13,8 @@
 - [x] LeviMC カタログ重複なし確認（全165件）および SDK API 一次確認
 - [x] 公開ヘッダ (`include/levicurios/CAbi.h`, `include/levicurios/Api.hpp`)・Core・Server Manager・Net・Commands・Client Overlay 実装
 - [x] ホスト単体テスト (`levicurios_tests`: `Api.hpp` コンパイル＆ヌル安全性・スロット動的解決・NBT/休眠保護・ワールド分離・設定後方互換すべてパス、警告0)
-- [x] 本家 Curios API 忠実 UI へ刷新＋実 `UIControl` ツリー（`player_inventory` / `player_bg` / `recipe_book`）からのリアルタイム座標追従に対応（レシピブック開閉・クリエイティブタブ自動追従）
-- [x] `client` ビルド成功（警告0・エラー0、SHA-256: `8D0D53C78F6202215D24971EFD2090AF70B05F4641B2B488AA21CB23B3F3AE86`）
+- [x] 本家 Curios API 忠実 UI へ刷新＋実 `UIControl` ツリー追従（一覧閉じ時はインベントリ左隣、一覧開き時はインベントリ右隣＋ポップアップ向き自動連動）
+- [x] `client` ビルド成功（警告0・エラー0、SHA-256: `ED76583538F3AFA3DD095EA1C154A96D9DBF0D086CAF2C5CBCC6B663293C7A3B`）
 - [x] `server` (BDS) ビルド成功（警告0・エラー0、SHA-256: `0CBA538BF0F5F4D226641BED73300CA3917241D6C9F3DCAD72F79D0A051AE8F5`、エクスポート確認）
 - [x] `マイ1.26.60.05インスタンス\mods\LeviCurios` へ配置し SHA-256 一致を確認
 - [x] `マイ1.26.60.05インスタンス` 起動ログ（`logs/latest.log`）にて `LeviCurios v1.0.0 loaded (abi=1, target=client)` / `LeviCurios enabled successfully.`（エラー・警告なし）を確認
