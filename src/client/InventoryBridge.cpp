@@ -11,6 +11,9 @@
 #include "ll/api/memory/Hook.h"
 #include "mc/client/gui/screens/controllers/ContainerScreenController.h"
 #include "mc/world/containers/SlotData.h"
+#include "mc/world/containers/controllers/ContainerController.h"
+#include "mc/world/containers/managers/controllers/ContainerManagerController.h"
+#include "mc/world/containers/models/ContainerModel.h"
 #include "mc/world/item/ItemStack.h"
 
 namespace levicurios::client {
@@ -433,8 +436,31 @@ void InventoryBridge::processPendingActions(ContainerScreenController& ctrl) noe
         }
 
         if (placeInv >= 0) {
+            std::string curId;
+            int         curCnt = 0;
+            readCursorItem(ctrl, curId, curCnt);
             try {
                 ctrl._handlePlaceAll(placeCol, placeIdx);
+                // Suppress the 1-frame flash in the vanilla slot by optimistically clearing/decrementing
+                // the client ContainerModel until the server's authoritative sendInventory arrives.
+                if (auto mgr = ctrl.mContainerManagerController.get()) {
+                    auto const& containers = mgr->mContainers.get();
+                    if (auto it = containers.find(placeCol); it != containers.end() && it->second) {
+                        auto model =
+                            static_cast<std::weak_ptr<ContainerModel> const&>(it->second->mContainerModel).lock();
+                        if (model) {
+                            if (curCnt <= 1) {
+                                model->setItem(placeIdx, ::ItemStack::EMPTY_ITEM());
+                            } else {
+                                auto curSt = ctrl._getItemStack(placeCol, placeIdx).clone();
+                                if (!curSt.isNull() && curSt.mCount > 1) {
+                                    curSt.remove(1);
+                                    model->setItem(placeIdx, curSt);
+                                }
+                            }
+                        }
+                    }
+                }
             } catch (...) {
             }
             {

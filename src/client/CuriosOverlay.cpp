@@ -112,6 +112,7 @@ std::atomic<bool>      gPanelOpen{false};
 std::atomic<int>       gScrollRow{0};
 std::atomic<bool>      gLeftDown{false};
 std::atomic<bool>      gRightDown{false};
+std::atomic<bool>      gSwallowNextLeftUp{false};
 
 ll::event::ListenerPtr gRenderListener;
 ll::event::ListenerPtr gMouseListener;
@@ -688,11 +689,18 @@ void handleMouseInput(ll::event::input::MouseInputEvent& ev) {
     if (!snap.containsInteractive(mx, my)) {
         if (action == ::MouseAction::ActionLeft) {
             bool prev = gLeftDown.exchange(isDown, std::memory_order_acq_rel);
+            if (!isDown) {
+                if (gSwallowNextLeftUp.exchange(false, std::memory_order_acq_rel)) {
+                    ev.cancel();
+                }
+                return;
+            }
             if (isDown && !prev && isShiftDown()) {
                 auto hov = InventoryBridge::instance().snapshot();
                 if (!hov.hasCursorItem && hov.hoveredInvSlot >= 0
                     && canQuickShiftEquip(hov.hoveredInvSlot, hov.hoveredItemId)) {
                     ev.cancel();
+                    gSwallowNextLeftUp.store(true, std::memory_order_release);
                     net::sendActionToServer({
                         {"action",      "equip_inv"       },
                         {"invSlot",     hov.hoveredInvSlot},
@@ -827,6 +835,7 @@ void resetOverlayState() {
     gScrollRow.store(0, std::memory_order_relaxed);
     gLeftDown.store(false, std::memory_order_relaxed);
     gRightDown.store(false, std::memory_order_relaxed);
+    gSwallowNextLeftUp.store(false, std::memory_order_relaxed);
 }
 
 void notifyInventoryScreenOpened() {

@@ -480,6 +480,7 @@ bool CuriosManager::equipFromSelectedHand(::Player& player) {
             giveStackToPlayer(player, swapped);
         }
     } else if (!swapped.isNull()) {
+        swapped.serverInitNetId();
         player.setSelectedItem(swapped);
     } else {
         player.setSelectedItem(::ItemStack::EMPTY_ITEM());
@@ -550,7 +551,11 @@ bool CuriosManager::equipFromInventorySlot(
     }
 
     ::ItemStack swapped;
-    if (!equipStack(player, stack, resolvedSlot, resolvedIndex, &swapped)) return false;
+    if (!equipStack(player, stack, resolvedSlot, resolvedIndex, &swapped)) {
+        // Re-sync inventory in case client optimistically cleared the slot preview.
+        player.sendInventory(false);
+        return false;
+    }
 
     int         pickUpSlot = -1;
     std::string pickUpId;
@@ -564,9 +569,10 @@ bool CuriosManager::equipFromInventorySlot(
             player.setPlayerUIItem(::PlayerUISlot::CursorSelected, ::ItemStack::EMPTY_ITEM(), true);
         }
         if (!swapped.isNull()) {
+            swapped.serverInitNetId();
             int dstSlot = inv.getItem(invSlot).isNull() ? invSlot : findEmptyPlayerInvSlot(player);
             if (dstSlot >= 0) {
-                inv.setItem(dstSlot, swapped);
+                inv.setItemWithForceBalance(dstSlot, swapped, true);
                 if (pickUpSwapped) {
                     pickUpSlot = dstSlot;
                     pickUpId   = swapped.getTypeName();
@@ -576,13 +582,12 @@ bool CuriosManager::equipFromInventorySlot(
             }
         }
     } else if (stack.mCount > 1) {
-        ::ItemStack remaining = stack.clone();
-        remaining.remove(1);
-        inv.setItem(invSlot, remaining);
+        inv.removeItem(invSlot, 1);
         if (!swapped.isNull()) {
+            swapped.serverInitNetId();
             int emptySlot = findEmptyPlayerInvSlot(player);
             if (emptySlot >= 0) {
-                inv.setItem(emptySlot, swapped);
+                inv.setItemWithForceBalance(emptySlot, swapped, true);
                 if (pickUpSwapped) {
                     pickUpSlot = emptySlot;
                     pickUpId   = swapped.getTypeName();
@@ -592,13 +597,19 @@ bool CuriosManager::equipFromInventorySlot(
             }
         }
     } else if (!swapped.isNull()) {
-        inv.setItem(invSlot, swapped);
+        swapped.serverInitNetId();
+        inv.setItemWithForceBalance(invSlot, swapped, true);
         if (pickUpSwapped) {
             pickUpSlot = invSlot;
             pickUpId   = swapped.getTypeName();
         }
     } else {
-        inv.setItem(invSlot, ::ItemStack::EMPTY_ITEM());
+        // Use FillingContainer::removeItem + clearSlot (not raw setItem(EMPTY_ITEM)) so the slot is cleanly freed
+        // for future item pickups and SparseContainer/InventoryMenu bookkeeping.
+        inv.removeItem(invSlot, 1);
+        if (!inv.getItem(invSlot).isNull()) {
+            inv.clearSlot(invSlot);
+        }
     }
     player.sendInventory(false);
 
@@ -650,7 +661,8 @@ bool CuriosManager::unequipToCursor(::Player& player, std::string_view slotType,
 
     int emptySlot = findEmptyPlayerInvSlot(player);
     if (emptySlot >= 0) {
-        player.getInventory().setItem(emptySlot, stack);
+        stack.serverInitNetId();
+        player.getInventory().setItemWithForceBalance(emptySlot, stack, true);
         player.sendInventory(false);
     } else {
         giveStackToPlayer(player, stack);
