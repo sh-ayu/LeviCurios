@@ -93,7 +93,11 @@ void onSyncPacketFromServer(nlohmann::json const& payload) {
         std::string id   = payload.value("pickUpItemId", std::string{});
         if (slot >= 0 && !id.empty()) {
             InventoryBridge::instance().queuePickUpFromInvSlot(slot, std::move(id));
+        } else {
+            InventoryBridge::instance().clearHiddenVisualSlot();
         }
+    } else {
+        InventoryBridge::instance().clearHiddenVisualSlot();
     }
     ui::updateOverlaySyncState(payload);
 }

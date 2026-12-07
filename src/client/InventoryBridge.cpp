@@ -196,6 +196,22 @@ LL_TYPE_INSTANCE_HOOK(
     return res;
 }
 
+LL_TYPE_INSTANCE_HOOK(
+    CuriosContainerVisualItemHook,
+    ll::memory::HookPriority::Normal,
+    ContainerScreenController,
+    &ContainerScreenController::$_getVisualItemStackImpl,
+    ::ItemStackBase const&,
+    ::std::string const& collectionName,
+    int                  collectionIndex
+) {
+    HookGuard guard;
+    if (InventoryBridge::instance().shouldHideVisualSlot(this, collectionName, collectionIndex)) {
+        return ::ItemStack::EMPTY_ITEM();
+    }
+    return origin(collectionName, collectionIndex);
+}
+
 #pragma clang diagnostic pop
 
 } // namespace
@@ -217,6 +233,7 @@ bool InventoryBridge::install() noexcept {
         ok = (CuriosContainerHoverHook::hook() == 0) && ok;
         ok = (CuriosContainerUnhoverHook::hook() == 0) && ok;
         ok = (CuriosContainerTakePlaceHook::hook() == 0) && ok;
+        ok = (CuriosContainerVisualItemHook::hook() == 0) && ok;
     } catch (...) {
         ok = false;
     }
@@ -234,6 +251,7 @@ void InventoryBridge::uninstall() noexcept {
 
     if (mHooksInstalled.exchange(false, std::memory_order_acq_rel)) {
         try {
+            CuriosContainerVisualItemHook::unhook();
             CuriosContainerTakePlaceHook::unhook();
             CuriosContainerUnhoverHook::unhook();
             CuriosContainerHoverHook::unhook();
@@ -257,6 +275,9 @@ void InventoryBridge::reset() noexcept {
     mSnapshot            = {};
     mPendingEquip.reset();
     mPendingPickUp.reset();
+    mHiddenVisualInvSlot.store(-1, std::memory_order_release);
+    mHiddenVisualTicks.store(0, std::memory_order_release);
+    mPendingVisualRefresh.store(false, std::memory_order_release);
 }
 
 VanillaHoverSnapshot InventoryBridge::snapshot() const noexcept {
@@ -284,6 +305,29 @@ void InventoryBridge::queuePickUpFromInvSlot(int invSlot, std::string itemId) no
     std::lock_guard lock(mMutex);
     if (!mActiveController) return;
     mPendingPickUp = PendingPickUp{invSlot, std::move(itemId), 20};
+    mHiddenVisualInvSlot.store(invSlot, std::memory_order_release);
+    mHiddenVisualTicks.store(8, std::memory_order_release);
+}
+
+void InventoryBridge::clearHiddenVisualSlot() noexcept {
+    if (mHiddenVisualInvSlot.load(std::memory_order_acquire) >= 0) {
+        // Keep the visual-only mask for 2 ticks so the accompanying InventoryContentPacket
+        // has landed in ContainerModel before the slot becomes visible again.
+        int cur = mHiddenVisualTicks.load(std::memory_order_acquire);
+        if (cur > 2) {
+            mHiddenVisualTicks.store(2, std::memory_order_release);
+        }
+    }
+}
+
+bool InventoryBridge::shouldHideVisualSlot(
+    ContainerScreenController const* ctrl,
+    std::string const&               collection,
+    int                              index
+) const noexcept {
+    int hidden = mHiddenVisualInvSlot.load(std::memory_order_acquire);
+    if (hidden < 0 || mShutdown.load(std::memory_order_acquire) || !ctrl) return false;
+    return mapCollectionToPlayerInvSlot(collection, index) == hidden;
 }
 
 void InventoryBridge::onControllerOpen(ContainerScreenController* ctrl) noexcept {
@@ -298,6 +342,9 @@ void InventoryBridge::onControllerOpen(ContainerScreenController* ctrl) noexcept
         mCursorOriginInvSlot = -1;
         mPendingEquip.reset();
         mPendingPickUp.reset();
+        mHiddenVisualInvSlot.store(-1, std::memory_order_release);
+        mHiddenVisualTicks.store(0, std::memory_order_release);
+        mPendingVisualRefresh.store(false, std::memory_order_release);
         mSnapshot                = {};
         mSnapshot.controllerOpen = true;
     }
@@ -315,6 +362,9 @@ void InventoryBridge::onControllerLeave(ContainerScreenController* ctrl) noexcep
         mCursorOriginInvSlot = -1;
         mPendingEquip.reset();
         mPendingPickUp.reset();
+        mHiddenVisualInvSlot.store(-1, std::memory_order_release);
+        mHiddenVisualTicks.store(0, std::memory_order_release);
+        mPendingVisualRefresh.store(false, std::memory_order_release);
         mSnapshot = {};
     }
 }
@@ -419,6 +469,20 @@ void markControllerBindsDirty(ContainerScreenController& ctrl) noexcept {
 bool InventoryBridge::processPendingActions(ContainerScreenController& ctrl) noexcept {
     bool mutated = false;
 
+    // Auto-expire visual-only slot mask after a short bound so no slot can ever remain hidden on failure.
+    if (mHiddenVisualInvSlot.load(std::memory_order_acquire) >= 0) {
+        int left = mHiddenVisualTicks.fetch_sub(1, std::memory_order_acq_rel) - 1;
+        if (left <= 0) {
+            mHiddenVisualInvSlot.store(-1, std::memory_order_release);
+            mHiddenVisualTicks.store(0, std::memory_order_release);
+            mPendingVisualRefresh.store(true, std::memory_order_release);
+        }
+    }
+    if (mPendingVisualRefresh.exchange(false, std::memory_order_acq_rel)) {
+        markControllerBindsDirty(ctrl);
+        mutated = true;
+    }
+
     // 1. Pending equip from vanilla cursor:
     //    Tick 0: place held item back using vanilla's canonical _handleTakePlace (never mutate ContainerModel directly)
     //    Tick 1: send equip_inv after the vanilla ItemStackRequest(Place) has been dispatched, preventing server races.
@@ -461,6 +525,16 @@ bool InventoryBridge::processPendingActions(ContainerScreenController& ctrl) noe
                 std::lock_guard lock(mMutex);
                 mPendingEquip.reset();
                 return false;
+            }
+
+            std::string preId;
+            int         preCnt = 0;
+            readCursorItem(ctrl, preId, preCnt);
+            if (preCnt <= 1) {
+                // Visual-only mask on the destination slot while Place -> equip_inv completes,
+                // leaving ContainerModel and ItemStackRequest simulation completely untouched.
+                mHiddenVisualInvSlot.store(placeInv, std::memory_order_release);
+                mHiddenVisualTicks.store(8, std::memory_order_release);
             }
 
             try {
@@ -551,6 +625,12 @@ bool InventoryBridge::processPendingActions(ContainerScreenController& ctrl) noe
                 markControllerBindsDirty(ctrl);
                 mutated = true;
             } catch (...) {
+            }
+
+            clearHiddenVisualSlot();
+            if (mPendingVisualRefresh.exchange(false, std::memory_order_acq_rel)) {
+                markControllerBindsDirty(ctrl);
+                mutated = true;
             }
 
             if (!picked) {

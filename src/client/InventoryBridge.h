@@ -38,6 +38,9 @@ public:
     // Picks up an item placed by the server into a vanilla inventory slot onto the vanilla mouse cursor.
     void queuePickUpFromInvSlot(int invSlot, std::string itemId) noexcept;
 
+    // Clears any temporary visual-only slot suppression once server sync arrives.
+    void clearHiddenVisualSlot() noexcept;
+
     // Hook dispatch helpers
     void enterHook() noexcept { mInFlight.fetch_add(1, std::memory_order_acq_rel); }
     void leaveHook() noexcept { mInFlight.fetch_sub(1, std::memory_order_acq_rel); }
@@ -49,6 +52,11 @@ public:
     void onSlotUnhovered(ContainerScreenController* ctrl, std::string const& collection, int index) noexcept;
     void onBeforeTakePlace(ContainerScreenController* ctrl, std::string const& collection, int index) noexcept;
     void onAfterTakePlace(ContainerScreenController* ctrl, std::string const& collection, int index) noexcept;
+    [[nodiscard]] bool shouldHideVisualSlot(
+        ContainerScreenController const* ctrl,
+        std::string const&               collection,
+        int                              index
+    ) const noexcept;
 
 private:
     struct PendingPlaceAndEquip {
@@ -83,6 +91,9 @@ private:
     VanillaHoverSnapshot                mSnapshot;
     std::optional<PendingPlaceAndEquip> mPendingEquip;
     std::optional<PendingPickUp>        mPendingPickUp;
+    std::atomic<int>                    mHiddenVisualInvSlot{-1};
+    std::atomic<int>                    mHiddenVisualTicks{0};
+    std::atomic<bool>                   mPendingVisualRefresh{false};
     std::atomic<bool>                   mHooksInstalled{false};
     std::atomic<bool>                   mShutdown{false};
     std::atomic<int>                    mInFlight{0};
