@@ -2,6 +2,7 @@
 
 #ifdef LEVI_CURIOS_CLIENT
 
+#include "mod/Entry.h"
 #include "net/Packets.h"
 
 #include <chrono>
@@ -9,11 +10,9 @@
 #include <utility>
 
 #include "ll/api/memory/Hook.h"
+#include "mc/client/gui/DirtyFlag.h"
 #include "mc/client/gui/screens/controllers/ContainerScreenController.h"
 #include "mc/world/containers/SlotData.h"
-#include "mc/world/containers/controllers/ContainerController.h"
-#include "mc/world/containers/managers/controllers/ContainerManagerController.h"
-#include "mc/world/containers/models/ContainerModel.h"
 #include "mc/world/item/ItemStack.h"
 
 namespace levicurios::client {
@@ -143,8 +142,12 @@ LL_TYPE_INSTANCE_HOOK(
     ::ui::DirtyFlag
 ) {
     HookGuard guard;
-    auto      res = origin();
-    InventoryBridge::instance().onControllerTick(this);
+    bool      mutated = InventoryBridge::instance().onControllerTickBefore(this);
+    auto      res     = origin();
+    InventoryBridge::instance().onControllerTickAfter(this);
+    if (mutated) {
+        res = static_cast<::ui::DirtyFlag>(static_cast<uint>(res) | static_cast<uint>(::ui::DirtyFlag::UpdateBinds));
+    }
     return res;
 }
 
@@ -316,15 +319,19 @@ void InventoryBridge::onControllerLeave(ContainerScreenController* ctrl) noexcep
     }
 }
 
-void InventoryBridge::onControllerTick(ContainerScreenController* ctrl) noexcept {
-    if (mShutdown.load(std::memory_order_acquire) || !ctrl) return;
+bool InventoryBridge::onControllerTickBefore(ContainerScreenController* ctrl) noexcept {
+    if (mShutdown.load(std::memory_order_acquire) || !ctrl) return false;
     {
         std::lock_guard lock(mMutex);
         if (mActiveController != ctrl) {
             mActiveController = ctrl;
         }
     }
-    processPendingActions(*ctrl);
+    return processPendingActions(*ctrl);
+}
+
+void InventoryBridge::onControllerTickAfter(ContainerScreenController* ctrl) noexcept {
+    if (mShutdown.load(std::memory_order_acquire) || !ctrl) return;
     refreshState(*ctrl);
 }
 
@@ -400,85 +407,115 @@ void InventoryBridge::onAfterTakePlace(
     refreshState(*ctrl);
 }
 
-void InventoryBridge::processPendingActions(ContainerScreenController& ctrl) noexcept {
-    // 1. Pending equip from vanilla cursor: place back and immediately dispatch equip_inv in the same tick
-    //    so the item does not visibly linger in the vanilla inventory slot.
+namespace {
+
+void markControllerBindsDirty(ContainerScreenController& ctrl) noexcept {
+    ctrl.mNeedsUpdatedBinds = true;
+    ctrl.mDirty = static_cast<::ui::DirtyFlag>(static_cast<uint>(ctrl.mDirty) | static_cast<uint>(::ui::DirtyFlag::UpdateBinds));
+}
+
+} // namespace
+
+bool InventoryBridge::processPendingActions(ContainerScreenController& ctrl) noexcept {
+    bool mutated = false;
+
+    // 1. Pending equip from vanilla cursor:
+    //    Tick 0: place held item back using vanilla's canonical _handleTakePlace (never mutate ContainerModel directly)
+    //    Tick 1: send equip_inv after the vanilla ItemStackRequest(Place) has been dispatched, preventing server races.
     std::optional<PendingPlaceAndEquip> equipOp;
     {
         std::lock_guard lock(mMutex);
         if (mPendingEquip.has_value()) {
-            equipOp = std::move(mPendingEquip);
-            mPendingEquip.reset();
+            equipOp = *mPendingEquip;
         }
     }
 
     if (equipOp.has_value()) {
-        std::string placeCol = equipOp->originCollection;
-        int         placeIdx = equipOp->originIndex;
-        int         placeInv = equipOp->originInvSlot;
+        if (!equipOp->placed) {
+            std::string placeCol = equipOp->originCollection;
+            int         placeIdx = equipOp->originIndex;
+            int         placeInv = equipOp->originInvSlot;
 
-        bool canUseOrigin = false;
-        if (!placeCol.empty() && placeIdx >= 0 && placeInv >= 0) {
-            try {
-                auto const& st = ctrl._getItemStack(placeCol, placeIdx);
-                if (st.isNull() || st.mCount == 0) {
-                    canUseOrigin = true;
-                }
-            } catch (...) {
-            }
-        }
-        if (!canUseOrigin) {
-            if (findEmptySlotForPlaceBack(ctrl, placeCol, placeIdx)) {
-                placeInv = mapCollectionToPlayerInvSlot(placeCol, placeIdx);
-            } else {
-                placeInv = -1;
-            }
-        }
-
-        if (placeInv >= 0) {
-            std::string curId;
-            int         curCnt = 0;
-            readCursorItem(ctrl, curId, curCnt);
-            try {
-                ctrl._handlePlaceAll(placeCol, placeIdx);
-                // Suppress the 1-frame flash in the vanilla slot by optimistically clearing/decrementing
-                // the client ContainerModel until the server's authoritative sendInventory arrives.
-                if (auto mgr = ctrl.mContainerManagerController.get()) {
-                    auto const& containers = mgr->mContainers.get();
-                    if (auto it = containers.find(placeCol); it != containers.end() && it->second) {
-                        auto model =
-                            static_cast<std::weak_ptr<ContainerModel> const&>(it->second->mContainerModel).lock();
-                        if (model) {
-                            if (curCnt <= 1) {
-                                model->setItem(placeIdx, ::ItemStack::EMPTY_ITEM());
-                            } else {
-                                auto curSt = ctrl._getItemStack(placeCol, placeIdx).clone();
-                                if (!curSt.isNull() && curSt.mCount > 1) {
-                                    curSt.remove(1);
-                                    model->setItem(placeIdx, curSt);
-                                }
-                            }
-                        }
+            bool canUseOrigin = false;
+            if (!placeCol.empty() && placeIdx >= 0 && placeInv >= 0) {
+                try {
+                    auto const& st = ctrl._getItemStack(placeCol, placeIdx);
+                    if (st.isNull() || st.mCount == 0) {
+                        canUseOrigin = true;
                     }
+                } catch (...) {
                 }
+            }
+            if (!canUseOrigin) {
+                if (findEmptySlotForPlaceBack(ctrl, placeCol, placeIdx)) {
+                    placeInv = mapCollectionToPlayerInvSlot(placeCol, placeIdx);
+                } else {
+                    placeInv = -1;
+                }
+            }
+
+            if (placeInv < 0) {
+                LeviCuriosMod::getInstance().getSelf().getLogger().warn(
+                    "InventoryBridge: no empty slot to place cursor item for equip"
+                );
+                std::lock_guard lock(mMutex);
+                mPendingEquip.reset();
+                return false;
+            }
+
+            try {
+                ctrl._handleTakePlace(placeCol, placeIdx, true);
+                std::string remId;
+                int         remCnt = 0;
+                if (readCursorItem(ctrl, remId, remCnt)) {
+                    ctrl._handlePlaceAll(placeCol, placeIdx);
+                }
+                markControllerBindsDirty(ctrl);
+                mutated = true;
             } catch (...) {
             }
+
             {
                 std::lock_guard lock(mMutex);
                 mCursorOriginCollection.clear();
                 mCursorOriginIndex   = -1;
                 mCursorOriginInvSlot = -1;
+                if (mPendingEquip.has_value()) {
+                    mPendingEquip->placed          = true;
+                    mPendingEquip->waitTicks       = 1;
+                    mPendingEquip->resolvedInvSlot = placeInv;
+                }
             }
+            return mutated;
+        }
+
+        // Wait 1 tick so the vanilla Place ItemStackRequest arrives at the server before equip_inv.
+        if (equipOp->waitTicks > 0) {
+            std::lock_guard lock(mMutex);
+            if (mPendingEquip.has_value()) {
+                --mPendingEquip->waitTicks;
+            }
+            return false;
+        }
+
+        int           placeInv  = equipOp->resolvedInvSlot;
+        std::string   slotType  = equipOp->targetSlotType;
+        std::uint32_t slotIndex = equipOp->targetSlotIndex;
+        {
+            std::lock_guard lock(mMutex);
+            mPendingEquip.reset();
+        }
+        if (placeInv >= 0) {
             net::sendActionToServer({
-                {"action",        "equip_inv"                               },
-                {"invSlot",       placeInv                                  },
-                {"slotType",      equipOp->targetSlotType                   },
-                {"slotIndex",     static_cast<int>(equipOp->targetSlotIndex)},
-                {"quiet",         true                                      },
-                {"pickUpSwapped", true                                      },
+                {"action",        "equip_inv"                  },
+                {"invSlot",       placeInv                     },
+                {"slotType",      slotType                     },
+                {"slotIndex",     static_cast<int>(slotIndex)  },
+                {"quiet",         true                         },
+                {"pickUpSwapped", true                         },
             });
         }
-        return;
+        return false;
     }
 
     // 2. Pending pick-up onto vanilla cursor after server unequip / swap
@@ -495,30 +532,66 @@ void InventoryBridge::processPendingActions(ContainerScreenController& ctrl) noe
         if (readCursorItem(ctrl, curId, curCnt)) {
             std::lock_guard lock(mMutex);
             mPendingPickUp.reset();
-            return;
+            return false;
         }
 
         std::string col;
         int         idx = -1;
         if (resolveCollectionForInvSlot(ctrl, pickOp->invSlot, pickOp->itemId, col, idx)) {
+            bool picked = false;
             try {
-                ctrl._handleTakeAll(col, idx);
+                // Use vanilla's canonical click handler _handleTakePlace so selected slot state and
+                // inventory_selected_icon_button bindings update identically to a real slot click.
+                ctrl._handleTakePlace(col, idx, true);
+                picked = readCursorItem(ctrl, curId, curCnt);
+                if (!picked) {
+                    ctrl._handleTakeAll(col, idx);
+                    picked = readCursorItem(ctrl, curId, curCnt);
+                }
+                markControllerBindsDirty(ctrl);
+                mutated = true;
             } catch (...) {
             }
+
+            if (!picked) {
+                LeviCuriosMod::getInstance().getSelf().getLogger().warn(
+                    "InventoryBridge: failed to pick up unequipped item '{}' from {}[{}] (invSlot={})",
+                    pickOp->itemId,
+                    col,
+                    idx,
+                    pickOp->invSlot
+                );
+            }
+
             std::lock_guard lock(mMutex);
-            mCursorOriginCollection = col;
-            mCursorOriginIndex      = idx;
-            mCursorOriginInvSlot    = pickOp->invSlot;
+            if (picked) {
+                mCursorOriginCollection = col;
+                mCursorOriginIndex      = idx;
+                mCursorOriginInvSlot    = pickOp->invSlot;
+            }
             mPendingPickUp.reset();
         } else {
-            std::lock_guard lock(mMutex);
-            if (mPendingPickUp.has_value()) {
-                if (--mPendingPickUp->ticksLeft <= 0) {
-                    mPendingPickUp.reset();
+            bool expired = false;
+            {
+                std::lock_guard lock(mMutex);
+                if (mPendingPickUp.has_value()) {
+                    if (--mPendingPickUp->ticksLeft <= 0) {
+                        mPendingPickUp.reset();
+                        expired = true;
+                    }
                 }
+            }
+            if (expired) {
+                LeviCuriosMod::getInstance().getSelf().getLogger().warn(
+                    "InventoryBridge: timed out waiting for '{}' in invSlot={}",
+                    pickOp->itemId,
+                    pickOp->invSlot
+                );
             }
         }
     }
+
+    return mutated;
 }
 
 void InventoryBridge::refreshState(ContainerScreenController& ctrl) noexcept {

@@ -14,6 +14,7 @@
 #include "mc/world/actor/player/Inventory.h"
 #include "mc/world/actor/player/Player.h"
 #include "mc/world/actor/player/PlayerUISlot.h"
+#include "mc/world/containers/managers/models/ContainerManagerModel.h"
 #include "mc/world/item/ItemStack.h"
 #include "mc/world/item/SaveContext.h"
 #include "mc/world/item/SaveContextFactory.h"
@@ -45,6 +46,13 @@ int findEmptyPlayerInvSlot(::Player& player) {
         if (inv.getItem(i).isNull()) return i;
     }
     return -1;
+}
+
+void flushInventoryAndContainer(::Player& player) {
+    player.sendInventory(false);
+    if (auto cm = player.mContainerManager.get()) {
+        cm->broadcastChanges();
+    }
 }
 
 } // namespace
@@ -485,7 +493,7 @@ bool CuriosManager::equipFromSelectedHand(::Player& player) {
     } else {
         player.setSelectedItem(::ItemStack::EMPTY_ITEM());
     }
-    player.sendInventory(false);
+    flushInventoryAndContainer(player);
 
     // Re-sync after inventory mutation so bagItems reflects updated inventory immediately.
     syncPlayerState(player, true);
@@ -552,8 +560,7 @@ bool CuriosManager::equipFromInventorySlot(
 
     ::ItemStack swapped;
     if (!equipStack(player, stack, resolvedSlot, resolvedIndex, &swapped)) {
-        // Re-sync inventory in case client optimistically cleared the slot preview.
-        player.sendInventory(false);
+        flushInventoryAndContainer(player);
         return false;
     }
 
@@ -611,7 +618,7 @@ bool CuriosManager::equipFromInventorySlot(
             inv.clearSlot(invSlot);
         }
     }
-    player.sendInventory(false);
+    flushInventoryAndContainer(player);
 
     if (pickUpSlot >= 0 && !pickUpId.empty()) {
         syncPlayerStateWithPickUp(player, pickUpSlot, pickUpId);
@@ -663,9 +670,12 @@ bool CuriosManager::unequipToCursor(::Player& player, std::string_view slotType,
     if (emptySlot >= 0) {
         stack.serverInitNetId();
         player.getInventory().setItemWithForceBalance(emptySlot, stack, true);
-        player.sendInventory(false);
+        flushInventoryAndContainer(player);
     } else {
         giveStackToPlayer(player, stack);
+        if (auto cm = player.mContainerManager.get()) {
+            cm->broadcastChanges();
+        }
     }
 
     if (def->onUnequip) {
@@ -718,6 +728,9 @@ bool CuriosManager::unequipSlot(::Player& player, std::string_view slotType, std
     }
 
     giveStackToPlayer(player, stack);
+    if (auto cm = player.mContainerManager.get()) {
+        cm->broadcastChanges();
+    }
 
     if (def->onUnequip) {
         core::CuriosRegistry::CallbackScope scope(mRegistry);

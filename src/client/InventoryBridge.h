@@ -43,7 +43,8 @@ public:
     void leaveHook() noexcept { mInFlight.fetch_sub(1, std::memory_order_acq_rel); }
     void onControllerOpen(ContainerScreenController* ctrl) noexcept;
     void onControllerLeave(ContainerScreenController* ctrl) noexcept;
-    void onControllerTick(ContainerScreenController* ctrl) noexcept;
+    bool onControllerTickBefore(ContainerScreenController* ctrl) noexcept;
+    void onControllerTickAfter(ContainerScreenController* ctrl) noexcept;
     void onSlotHovered(ContainerScreenController* ctrl, std::string const& collection, int index) noexcept;
     void onSlotUnhovered(ContainerScreenController* ctrl, std::string const& collection, int index) noexcept;
     void onBeforeTakePlace(ContainerScreenController* ctrl, std::string const& collection, int index) noexcept;
@@ -56,6 +57,9 @@ private:
         int           originInvSlot{-1};
         std::string   targetSlotType;
         std::uint32_t targetSlotIndex{0};
+        bool          placed{false};
+        int           waitTicks{0};
+        int           resolvedInvSlot{-1};
     };
 
     struct PendingPickUp {
@@ -66,7 +70,7 @@ private:
 
     InventoryBridge() = default;
     void refreshState(ContainerScreenController& ctrl) noexcept;
-    void processPendingActions(ContainerScreenController& ctrl) noexcept;
+    bool processPendingActions(ContainerScreenController& ctrl) noexcept;
 
     mutable std::mutex                  mMutex;
     ContainerScreenController*          mActiveController{nullptr};

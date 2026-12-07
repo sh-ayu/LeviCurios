@@ -118,9 +118,16 @@ std::atomic<float>     gMouseX{-1000.0f};
 std::atomic<float>     gMouseY{-1000.0f};
 std::atomic<bool>      gPanelOpen{false};
 std::atomic<int>       gScrollRow{0};
-std::atomic<bool>      gLeftDown{false};
-std::atomic<bool>      gRightDown{false};
-std::atomic<bool>      gSwallowNextLeftUp{false};
+std::atomic<bool>          gLeftDown{false};
+std::atomic<bool>          gRightDown{false};
+std::atomic<bool>          gSwallowNextLeftUp{false};
+std::atomic<bool>          gDragStartedOutside{false};
+std::atomic<std::uint64_t> gUnequipGuardUntilMs{0};
+
+std::uint64_t monotonicMs() noexcept {
+    using namespace std::chrono;
+    return static_cast<std::uint64_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+}
 
 ll::event::ListenerPtr gBeforeRenderListener;
 ll::event::ListenerPtr gRenderListener;
@@ -286,8 +293,13 @@ void drawVanillaTooltip(
 }
 
 void clearHitLayout() {
-    std::lock_guard lock(gLayoutMutex);
-    gLayout = {};
+    {
+        std::lock_guard lock(gLayoutMutex);
+        gLayout = {};
+    }
+    gLeftDown.store(false, std::memory_order_relaxed);
+    gRightDown.store(false, std::memory_order_relaxed);
+    gDragStartedOutside.store(false, std::memory_order_relaxed);
 }
 
 struct InventoryAnchors {
@@ -779,24 +791,30 @@ void handleMouseInput(ll::event::input::MouseInputEvent& ev) {
         if (action == ::MouseAction::ActionLeft) {
             bool prev = gLeftDown.exchange(isDown, std::memory_order_acq_rel);
             if (!isDown) {
+                gDragStartedOutside.store(false, std::memory_order_release);
                 if (gSwallowNextLeftUp.exchange(false, std::memory_order_acq_rel)) {
                     ev.cancel();
                 }
                 return;
             }
-            if (isDown && !prev && isShiftDown()) {
-                auto hov = InventoryBridge::instance().snapshot();
-                if (!hov.hasCursorItem && hov.hoveredInvSlot >= 0
-                    && canQuickShiftEquip(hov.hoveredInvSlot, hov.hoveredItemId)) {
-                    ev.cancel();
-                    gSwallowNextLeftUp.store(true, std::memory_order_release);
-                    net::sendActionToServer({
-                        {"action",      "equip_inv"       },
-                        {"invSlot",     hov.hoveredInvSlot},
-                        {"onlyIfEmpty", true              },
-                        {"quiet",       true              },
-                    });
+            if (isDown && !prev) {
+                if (isShiftDown()) {
+                    auto hov = InventoryBridge::instance().snapshot();
+                    if (!hov.hasCursorItem && hov.hoveredInvSlot >= 0
+                        && canQuickShiftEquip(hov.hoveredInvSlot, hov.hoveredItemId)) {
+                        ev.cancel();
+                        gSwallowNextLeftUp.store(true, std::memory_order_release);
+                        gDragStartedOutside.store(false, std::memory_order_release);
+                        net::sendActionToServer({
+                            {"action",      "equip_inv"       },
+                            {"invSlot",     hov.hoveredInvSlot},
+                            {"onlyIfEmpty", true              },
+                            {"quiet",       true              },
+                        });
+                        return;
+                    }
                 }
+                gDragStartedOutside.store(true, std::memory_order_release);
             }
         }
         return;
@@ -817,7 +835,27 @@ void handleMouseInput(ll::event::input::MouseInputEvent& ev) {
     if (action == ::MouseAction::ActionLeft) {
         bool prev = gLeftDown.exchange(isDown, std::memory_order_acq_rel);
         ev.cancel(); // Also prevents vanilla from interpreting panel clicks as outside-inventory item drops.
-        if (!isDown || prev) return;
+
+        if (!isDown) {
+            // Support true press-and-drag from a vanilla slot released directly over a Curios slot,
+            // without ever firing on the release of a normal click inside the Curios panel.
+            if (gDragStartedOutside.exchange(false, std::memory_order_acq_rel)) {
+                auto bridge = InventoryBridge::instance().snapshot();
+                if (bridge.hasCursorItem) {
+                    for (auto const& t : snap.targets) {
+                        if (t.kind != HitKind::CurioSlot || !t.rect.contains(mx, my)) continue;
+                        if (t.occupied && bridge.cursorCount > 1) return;
+                        if (!canItemEquipInSlotType(bridge.cursorItemId, t.slotType)) return;
+                        InventoryBridge::instance().queuePlaceAndEquip(t.slotType, t.slotIndex);
+                        return;
+                    }
+                }
+            }
+            return;
+        }
+
+        gDragStartedOutside.store(false, std::memory_order_release);
+        if (prev) return;
 
         auto bridge = InventoryBridge::instance().snapshot();
 
@@ -841,6 +879,9 @@ void handleMouseInput(ll::event::input::MouseInputEvent& ev) {
                 return;
             }
             if (t.occupied) {
+                auto now = monotonicMs();
+                if (now < gUnequipGuardUntilMs.load(std::memory_order_acquire)) return;
+                gUnequipGuardUntilMs.store(now + 300, std::memory_order_release);
                 if (isShiftDown()) {
                     net::sendActionToServer({{"action", "unequip"}, {"slot", t.slotKey}, {"quiet", true}});
                 } else {
@@ -913,6 +954,7 @@ void updateOverlaySyncState(nlohmann::json const& payload) {
 
     std::lock_guard lock(gModelMutex);
     gModel = std::move(next);
+    gUnequipGuardUntilMs.store(0, std::memory_order_release);
 }
 
 void resetOverlayState() {
@@ -925,6 +967,8 @@ void resetOverlayState() {
     gLeftDown.store(false, std::memory_order_relaxed);
     gRightDown.store(false, std::memory_order_relaxed);
     gSwallowNextLeftUp.store(false, std::memory_order_relaxed);
+    gDragStartedOutside.store(false, std::memory_order_relaxed);
+    gUnequipGuardUntilMs.store(0, std::memory_order_release);
 }
 
 void notifyInventoryScreenOpened() {
