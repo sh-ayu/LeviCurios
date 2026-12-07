@@ -1,0 +1,39 @@
+format = 4
+id = "github.com/sh-ayu/LeviCurios"
+version = "1.0.0"
+
+[info]
+name = "LeviCurios"
+description = "Universal accessory slots library (Curios/Trinkets-style) for LeviLamina client and server: dynamic slots, full NBT persistence, world isolation, C ABI / C++20 API, and vanilla-faithful Curios inventory UI."
+tags = ["library", "utility"]
+logo = "https://raw.githubusercontent.com/sh-ayu/LeviCurios/main/assets/icon.png"
+
+# --- Server (BDS) ------------------------------------------------------------
+
+[[variants.""]]
+side = "server"
+platform = "win-x64"
+preserve = ["mods/LeviCurios/data/"]
+
+[variants."".deps]
+"github.com/LiteLDev/LeviLamina" = ">=26.60.7 <26.61.0"
+
+[[variants."".assets]]
+type = "zip"
+urls = ["https://{{id}}/releases/download/v{{version}}/LeviCurios-server-windows-x64.zip"]
+place = [{ src = "LeviCurios/", dest = "mods/LeviCurios/" }]
+
+# --- Client (Minecraft for Windows) ------------------------------------------
+
+[[variants.""]]
+side = "client"
+platform = "win-x64"
+preserve = ["mods/LeviCurios/data/"]
+
+[variants."".deps]
+"github.com/LiteLDev/LeviLamina" = ">=26.60.7 <26.61.0"
+
+[[variants."".assets]]
+type = "zip"
+urls = ["https://{{id}}/releases/download/v{{version}}/LeviCurios-client-windows-x64.zip"]
+place = [{ src = "LeviCurios/", dest = "mods/LeviCurios/" }]

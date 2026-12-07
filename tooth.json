@@ -1,0 +1,90 @@
+{
+  "format_version": 3,
+  "format_uuid": "289f771f-2c9a-4d73-9f3f-8492495a924d",
+  "tooth": "github.com/sh-ayu/LeviCurios",
+  "version": "1.0.0",
+  "info": {
+    "name": "LeviCurios",
+    "description": "Universal accessory slots library (Curios/Trinkets-style) for LeviLamina client and server.",
+    "tags": [
+      "platform:levilamina",
+      "type:mod",
+      "library"
+    ],
+    "avatar_url": "https://raw.githubusercontent.com/sh-ayu/LeviCurios/main/assets/icon.png"
+  },
+  "variants": [
+    {
+      "label": "",
+      "platform": "win-x64",
+      "dependencies": {
+        "github.com/LiteLDev/LeviLamina": "26.60.*"
+      },
+      "assets": [
+        {
+          "type": "zip",
+          "urls": [
+            "https://{{tooth}}/releases/download/v{{version}}/LeviCurios-server-windows-x64.zip"
+          ],
+          "placements": [
+            {
+              "type": "dir",
+              "src": "LeviCurios/",
+              "dest": "mods/LeviCurios/"
+            }
+          ]
+        }
+      ],
+      "preserve_files": [
+        "mods/LeviCurios/data/"
+      ],
+      "remove_files": [],
+      "scripts": {
+        "pre_install": [],
+        "install": [],
+        "post_install": [],
+        "pre_pack": [],
+        "post_pack": [],
+        "pre_uninstall": [],
+        "uninstall": [],
+        "post_uninstall": []
+      }
+    },
+    {
+      "label": "client",
+      "platform": "win-x64",
+      "dependencies": {
+        "github.com/LiteLDev/LeviLamina#client": "26.60.*"
+      },
+      "assets": [
+        {
+          "type": "zip",
+          "urls": [
+            "https://{{tooth}}/releases/download/v{{version}}/LeviCurios-client-windows-x64.zip"
+          ],
+          "placements": [
+            {
+              "type": "dir",
+              "src": "LeviCurios/",
+              "dest": "mods/LeviCurios/"
+            }
+          ]
+        }
+      ],
+      "preserve_files": [
+        "mods/LeviCurios/data/"
+      ],
+      "remove_files": [],
+      "scripts": {
+        "pre_install": [],
+        "install": [],
+        "post_install": [],
+        "pre_pack": [],
+        "post_pack": [],
+        "pre_uninstall": [],
+        "uninstall": [],
+        "post_uninstall": []
+      }
+    }
+  ]
+}
