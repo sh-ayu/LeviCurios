@@ -12,6 +12,7 @@
 #include "ll/api/memory/Hook.h"
 #include "mc/client/gui/DirtyFlag.h"
 #include "mc/client/gui/screens/controllers/ContainerScreenController.h"
+#include "mc/client/gui/screens/controllers/CraftingScreenController.h"
 #include "mc/world/containers/SlotData.h"
 #include "mc/world/item/ItemStack.h"
 
@@ -200,7 +201,23 @@ LL_TYPE_INSTANCE_HOOK(
     CuriosContainerVisualItemHook,
     ll::memory::HookPriority::Normal,
     ContainerScreenController,
-    &ContainerScreenController::$_getVisualItemStackImpl,
+    &ContainerScreenController::_getVisualItemStack,
+    ::ItemStackBase const&,
+    ::std::string const& collectionName,
+    int                  collectionIndex
+) {
+    HookGuard guard;
+    if (InventoryBridge::instance().shouldHideVisualSlot(this, collectionName, collectionIndex)) {
+        return ::ItemStack::EMPTY_ITEM();
+    }
+    return origin(collectionName, collectionIndex);
+}
+
+LL_TYPE_INSTANCE_HOOK(
+    CuriosCraftingVisualItemHook,
+    ll::memory::HookPriority::Normal,
+    CraftingScreenController,
+    &CraftingScreenController::$_getVisualItemStackImpl,
     ::ItemStackBase const&,
     ::std::string const& collectionName,
     int                  collectionIndex
@@ -234,6 +251,7 @@ bool InventoryBridge::install() noexcept {
         ok = (CuriosContainerUnhoverHook::hook() == 0) && ok;
         ok = (CuriosContainerTakePlaceHook::hook() == 0) && ok;
         ok = (CuriosContainerVisualItemHook::hook() == 0) && ok;
+        ok = (CuriosCraftingVisualItemHook::hook() == 0) && ok;
     } catch (...) {
         ok = false;
     }
@@ -251,6 +269,7 @@ void InventoryBridge::uninstall() noexcept {
 
     if (mHooksInstalled.exchange(false, std::memory_order_acq_rel)) {
         try {
+            CuriosCraftingVisualItemHook::unhook();
             CuriosContainerVisualItemHook::unhook();
             CuriosContainerTakePlaceHook::unhook();
             CuriosContainerUnhoverHook::unhook();
@@ -307,6 +326,7 @@ void InventoryBridge::queuePickUpFromInvSlot(int invSlot, std::string itemId) no
     mPendingPickUp = PendingPickUp{invSlot, std::move(itemId), 20};
     mHiddenVisualInvSlot.store(invSlot, std::memory_order_release);
     mHiddenVisualTicks.store(8, std::memory_order_release);
+    mHiddenVisualHits.store(0, std::memory_order_release);
 }
 
 void InventoryBridge::clearHiddenVisualSlot() noexcept {
@@ -327,7 +347,11 @@ bool InventoryBridge::shouldHideVisualSlot(
 ) const noexcept {
     int hidden = mHiddenVisualInvSlot.load(std::memory_order_acquire);
     if (hidden < 0 || mShutdown.load(std::memory_order_acquire) || !ctrl) return false;
-    return mapCollectionToPlayerInvSlot(collection, index) == hidden;
+    if (mapCollectionToPlayerInvSlot(collection, index) == hidden) {
+        mHiddenVisualHits.fetch_add(1, std::memory_order_relaxed);
+        return true;
+    }
+    return false;
 }
 
 void InventoryBridge::onControllerOpen(ContainerScreenController* ctrl) noexcept {
@@ -470,12 +494,19 @@ bool InventoryBridge::processPendingActions(ContainerScreenController& ctrl) noe
     bool mutated = false;
 
     // Auto-expire visual-only slot mask after a short bound so no slot can ever remain hidden on failure.
-    if (mHiddenVisualInvSlot.load(std::memory_order_acquire) >= 0) {
+    if (int hidden = mHiddenVisualInvSlot.load(std::memory_order_acquire); hidden >= 0) {
         int left = mHiddenVisualTicks.fetch_sub(1, std::memory_order_acq_rel) - 1;
         if (left <= 0) {
+            int hits = mHiddenVisualHits.exchange(0, std::memory_order_acq_rel);
             mHiddenVisualInvSlot.store(-1, std::memory_order_release);
             mHiddenVisualTicks.store(0, std::memory_order_release);
             mPendingVisualRefresh.store(true, std::memory_order_release);
+            if (hits == 0) {
+                LeviCuriosMod::getInstance().getSelf().getLogger().warn(
+                    "InventoryBridge: visual slot mask for invSlot={} expired with 0 visual getter hits",
+                    hidden
+                );
+            }
         }
     }
     if (mPendingVisualRefresh.exchange(false, std::memory_order_acq_rel)) {
@@ -535,6 +566,7 @@ bool InventoryBridge::processPendingActions(ContainerScreenController& ctrl) noe
                 // leaving ContainerModel and ItemStackRequest simulation completely untouched.
                 mHiddenVisualInvSlot.store(placeInv, std::memory_order_release);
                 mHiddenVisualTicks.store(8, std::memory_order_release);
+                mHiddenVisualHits.store(0, std::memory_order_release);
             }
 
             try {
@@ -556,7 +588,7 @@ bool InventoryBridge::processPendingActions(ContainerScreenController& ctrl) noe
                 mCursorOriginInvSlot = -1;
                 if (mPendingEquip.has_value()) {
                     mPendingEquip->placed          = true;
-                    mPendingEquip->waitTicks       = 1;
+                    mPendingEquip->waitTicks       = 0;
                     mPendingEquip->resolvedInvSlot = placeInv;
                 }
             }

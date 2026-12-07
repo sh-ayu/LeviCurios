@@ -93,6 +93,7 @@ private:
     std::optional<PendingPickUp>        mPendingPickUp;
     std::atomic<int>                    mHiddenVisualInvSlot{-1};
     std::atomic<int>                    mHiddenVisualTicks{0};
+    mutable std::atomic<int>            mHiddenVisualHits{0};
     std::atomic<bool>                   mPendingVisualRefresh{false};
     std::atomic<bool>                   mHooksInstalled{false};
     std::atomic<bool>                   mShutdown{false};
