@@ -18,8 +18,9 @@
 - [x] `server` (BDS) ビルド成功（警告0・エラー0、SHA-256: `0CBA538BF0F5F4D226641BED73300CA3917241D6C9F3DCAD72F79D0A051AE8F5`、エクスポート確認）
 - [x] `マイ1.26.60.05インスタンス\mods\LeviCurios` へ配置し SHA-256 一致を確認
 - [x] `マイ1.26.60.05インスタンス` 起動ログ（`logs/latest.log`）にて `LeviCurios v1.0.0 loaded (abi=1, target=client)` / `LeviCurios enabled successfully.`（エラー・警告なし）を確認
+- [x] 実機での本家 Curios 風 UI（プレイヤー枠左上ボタン・一覧開閉に連動した左右配置・18×18 スロット・部位シルエット）をユーザー確認済み
 
 ## 未確認（残確認項目）
-- [ ] 実機での `/curios` コマンド・装備 Form・Curios 本家風パネル（開閉ボタン位置・バニラ窓質感・部位シルエット・ツールチップ）確認
+- [ ] 実機での装備着脱・方式A スロットクリック選択ポップアップ（`Artifacts` 移行後に実アイテムで確認）
 - [ ] 専用サーバー（BDS）実機環境での起動・バニラクライアント／コンパニオンクライアント混在接続確認
-- [ ] 後続ステップ: `Artifacts` を `LeviCurios` 依存へ移行（移行完了までは `Artifacts` 側も `K` キーを使用するため、同時導入時は `K` キーが両方反応する点に注意）
+- [ ] 後続ステップ: 別スレッドで `Artifacts` を `LeviCurios` 依存へ移行（移行時にプレビュー用 `slotOverrides` を `{}` へ戻す）
