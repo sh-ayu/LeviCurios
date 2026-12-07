@@ -60,7 +60,7 @@ target("LeviCurios")
     add_rules("@levibuildscript/modpacker", {
         modName = "LeviCurios",
         modFile = "LeviCurios.dll",
-        modVersion = "1.0.0",
+        modVersion = "1.0.1",
         modPlatform = target_type
     })
 
@@ -78,7 +78,7 @@ target("LeviCurios")
         local manifest = string.format([[{
   "name": "LeviCurios",
   "entry": "LeviCurios.dll",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "native",
   "platform": "%s",
   "description": "Universal accessory slots library (Curios/Trinkets-style) for LeviLamina client and server.",

@@ -15,7 +15,7 @@ A universal accessory slots library mod (Curios / Trinkets-style) for Minecraft 
   - [`include/levicurios/Api.hpp`](include/levicurios/Api.hpp): Header-only C++20 wrapper with automatic `GetProcAddress` binding, RAII `ModRegistration` cleanup, and both server-side and client-synced loadout queries.
 - **Vanilla-faithful Curios inventory UI (`client`)**:
   - Small Curios toggle button anchored to the live player preview box (`UIControl` visual tree).
-  - Classic vanilla bevel panel with 18×18 recessed slots, 10 built-in body-part silhouettes (no resource pack required), vanilla tooltips, automatic multi-column / scrollbar layout, and slot-click item picker.
+  - Classic vanilla bevel panel with 18×18 recessed slots, 10 built-in body-part silhouettes (no resource pack required), vanilla tooltips, automatic multi-column / scrollbar layout, and vanilla-like inventory controls (click/drag to pick up, equip, or swap; Shift+Left-Click to quick equip/unequip; Right-Click to toggle).
   - Automatically attaches to the left of the inventory when closed, and flips to the right of the inventory while the recipe/creative book is open.
 - **Vanilla client & BDS compatibility**:
   - Custom companion packets use `Optional = true`, so vanilla Bedrock clients can join servers without errors.
@@ -25,7 +25,7 @@ A universal accessory slots library mod (Curios / Trinkets-style) for Minecraft 
 
 Targets Minecraft Bedrock **1.26.60** (Windows x64) with **LeviLamina 26.60.7+** (built against `26.60.10`).
 
-- **LeviLauncher**: [Install LeviCurios](levilauncher://install/github.com/sh-ayu/LeviCurios?version=1.0.0)
+- **LeviLauncher**: [Install LeviCurios](levilauncher://install/github.com/sh-ayu/LeviCurios?version=1.0.1)
 - **lip**:
   ```powershell
   lip install github.com/sh-ayu/LeviCurios

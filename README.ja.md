@@ -15,7 +15,7 @@ Minecraft Bedrock Edition **1.26.60** / **LeviLamina 26.60.x**（`client` / `ser
   - [`include/levicurios/Api.hpp`](include/levicurios/Api.hpp): `GetProcAddress` 自動解決・RAII `ModRegistration` 付きヘッダオンリー C++20 ラッパー（サーバー側＋クライアント同期クエリ両対応）。
 - **本家 Curios 風インベントリ UI（`client`）**:
   - `UIControl` ツリーからプレイヤー枠の実座標を取得し、左上に小さな Curios 開閉ボタンを表示。
-  - バニラ準拠のライトグレー窓・18×18 凹みスロット・10 部位シルエット（RP 不要）・バニラツールチップ・スクロールバー・スロットクリック装備選択ポップアップを搭載。
+  - バニラ準拠のライトグレー窓・18×18 凹みスロット・10 部位シルエット（RP 不要）・バニラツールチップ・スクロールバーを搭載し、バニラインベントリと同じ操作（クリック／ドラッグで掴み・装着・スワップ、Shift+左クリックで即着脱、右クリックで ON/OFF 切替）に対応。
   - レシピ／クリエイティブ一覧が閉じているときはインベントリ左隣、開いているときはインベントリ右隣へ自動配置されます。
 - **バニラクライアント・BDS 互換**:
   - 同期パケットは `Optional = true` のため、バニラクライアント混在サーバーでも安全に動作します。
@@ -25,7 +25,7 @@ Minecraft Bedrock Edition **1.26.60** / **LeviLamina 26.60.x**（`client` / `ser
 
 対象: Minecraft Bedrock **1.26.60** (Windows x64) / **LeviLamina 26.60.7+**（`26.60.10` でビルド）
 
-- **LeviLauncher**: [LeviCurios をインストール](levilauncher://install/github.com/sh-ayu/LeviCurios?version=1.0.0)
+- **LeviLauncher**: [LeviCurios をインストール](levilauncher://install/github.com/sh-ayu/LeviCurios?version=1.0.1)
 - **lip**:
   ```powershell
   lip install github.com/sh-ayu/LeviCurios

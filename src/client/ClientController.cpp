@@ -160,7 +160,7 @@ void registerClientController() {
         if (!synced && gHelloAttempts < 20 && (gClientTickCounter % 20) == 0) {
             ++gHelloAttempts;
             net::sendHelloToServer({
-                {"version", "1.0.0"},
+                {"version", "1.0.1"},
                 {"abi",     LEVI_CURIOS_ABI_VERSION},
             });
         }

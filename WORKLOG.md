@@ -24,7 +24,12 @@
   - `LeviCurios-server-windows-x64.zip`: ZIP SHA-256 `227FCE60A6CE3F6D89C1067D0D043B3DA3C79A65570BC58C43D86A5EF01F8362`（ダウンロード＆内容照合一致）
   - `assets/icon.png` raw URL HTTP 200 確認済み（LeviMC カタログ掲載は公式 Discover に委任）
 
+- [x] `v1.0.1` バニラインベントリ同等の操作仕様へ刷新＋実機確認完了（`マイ1.26.60.05インスタンス` + `Artifacts` 共存環境）:
+  - 方式 A ポップアップを廃止し、左クリック／ドラッグでの掴み・装着・スワップ、Shift+左クリック即着脱、右クリック ON/OFF 切替を実装
+  - Curios パネルを `inventory_selected_icon_button` / `flying_item_renderer` 描画直前に割り込ませて Z オーダーを根本解決（二重表示・サイズ違い解消）
+  - 正規 `_handleTakePlace`＋`DirtyFlag::UpdateBinds` 伝播＋`ContainerScreenController::_getVisualItemStack` / `CraftingScreenController::$_getVisualItemStackImpl` 視覚マスクにより、着脱時の透明化およびインベントリ一瞬戻りを解消
+  - `LeviCurios-client-windows-x64.zip`: ZIP SHA-256 `9DFBE23E2F59950B97B5AFFD7B61237DC7CC5CDC660AE5B9BFC43B675F98CC98` / DLL SHA-256 `0E531C17C503E4B94BBC84D67C82CAC946B9F95C0A2BD4FBADF8A55A69307F06`
+  - `LeviCurios-server-windows-x64.zip`: ZIP SHA-256 `DEB3E41759EB328B35C0C46681180CAA91FEF406233D7933A7CC55C3A6617C81` / DLL SHA-256 `CCB51E74EB60A25D26CA5F8C7B0CF9F1D4682BFF72F9C0188B5B78AB87AFC050`
+
 ## 未確認（残確認項目）
-- [ ] 実機での装備着脱・方式A スロットクリック選択ポップアップ（`Artifacts` 移行後に実アイテムで確認）
 - [ ] 専用サーバー（BDS）実機環境での起動・バニラクライアント／コンパニオンクライアント混在接続確認
-- [ ] 後続ステップ: 別スレッドで `Artifacts` を `LeviCurios` 依存へ移行（移行時にプレビュー用 `slotOverrides` を `{}` へ戻す）

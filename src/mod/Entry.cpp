@@ -27,7 +27,7 @@ bool LeviCuriosMod::load() {
     game::CuriosManager::instance().init(dataDir, cfg);
 
     logger.info(
-        "LeviCurios v1.0.0 loaded (abi={}, target={})",
+        "LeviCurios v1.0.1 loaded (abi={}, target={})",
         LEVI_CURIOS_ABI_VERSION,
 #ifdef LEVI_CURIOS_CLIENT
         "client"
