@@ -76,8 +76,16 @@ public:
         ::ItemStack*       outSwapped        = nullptr
     );
     bool equipFromSelectedHand(::Player& player);
-    bool equipFromInventorySlot(::Player& player, int invSlot, std::string_view targetSlot = {}, std::int32_t targetIndex = -1);
-    bool unequipSlot(::Player& player, std::string_view slotType, std::uint32_t index);
+    bool equipFromInventorySlot(
+        ::Player&        player,
+        int              invSlot,
+        std::string_view targetSlot  = {},
+        std::int32_t     targetIndex = -1,
+        bool             onlyIfEmpty = false,
+        bool             quiet       = false
+    );
+    bool handleSlotClick(::Player& player, std::string_view slotType, std::uint32_t index, bool shift);
+    bool unequipSlot(::Player& player, std::string_view slotType, std::uint32_t index, bool quiet = false);
     bool toggleSlot(::Player& player, std::string_view slotType, std::uint32_t index);
     bool toggleByItemId(::Player& player, std::string_view itemId);
     bool importLegacySlot(

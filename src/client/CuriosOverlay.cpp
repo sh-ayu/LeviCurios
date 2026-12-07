@@ -2,6 +2,7 @@
 
 #ifdef LEVI_CURIOS_CLIENT
 
+#include "client/InventoryBridge.h"
 #include "client/NativePainter.h"
 #include "client/SlotIcons.h"
 #include "game/CuriosManager.h"
@@ -16,6 +17,11 @@
 #include <optional>
 #include <string>
 #include <vector>
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <Windows.h>
 
 #include "ll/api/event/EventBus.h"
 #include "ll/api/event/ListenerBase.h"
@@ -53,16 +59,7 @@ struct SyncedSlot {
 struct SyncedBagItem {
     int                      invSlot{-1};
     std::string              itemId;
-    std::string              name;
-    std::string              summary;
-    std::string              icon;
-    std::string              modName;
-    std::string              slotLabel;
     std::vector<std::string> compatibleSlots;
-
-    [[nodiscard]] bool matchesSlotType(std::string_view slotType) const {
-        return std::find(compatibleSlots.begin(), compatibleSlots.end(), slotType) != compatibleSlots.end();
-    }
 };
 
 struct OverlayModel {
@@ -75,19 +72,16 @@ enum class HitKind : std::uint8_t {
     None,
     TogglePanelBtn,
     CurioSlot,
-    PickerItem,
 };
 
 struct HitTarget {
     UiRect        rect;
     HitKind       kind{HitKind::None};
-    int           invSlot{-1};
     std::string   slotKey;
     std::string   slotType;
     std::uint32_t slotIndex{0};
     bool          occupied{false};
     bool          toggleable{false};
-    int           compatibleBagCount{0};
 };
 
 struct HitLayout {
@@ -95,37 +89,25 @@ struct HitLayout {
     UiRect                 buttonRect{};
     bool                   panelVisible{false};
     UiRect                 panelRect{};
-    bool                   pickerVisible{false};
-    UiRect                 pickerRect{};
     int                    maxScrollRow{0};
     std::vector<HitTarget> targets;
 
     [[nodiscard]] bool containsInteractive(float x, float y) const noexcept {
         if (buttonRect.contains(x, y)) return true;
         if (panelVisible && panelRect.contains(x, y)) return true;
-        if (pickerVisible && pickerRect.contains(x, y)) return true;
         return false;
     }
-};
-
-struct PickerState {
-    bool          open{false};
-    std::string   slotKey;
-    std::string   slotType;
-    std::uint32_t slotIndex{0};
 };
 
 std::mutex             gModelMutex;
 OverlayModel           gModel;
 std::mutex             gLayoutMutex;
 HitLayout              gLayout;
-std::mutex             gPickerMutex;
-PickerState            gPicker;
 
 std::atomic<float>     gInvGuiScale{1.0f};
 std::atomic<float>     gMouseX{-1000.0f};
 std::atomic<float>     gMouseY{-1000.0f};
-std::atomic<bool>      gPanelOpen{false}; // Faithful to Curios: closed until toggled by the button
+std::atomic<bool>      gPanelOpen{false};
 std::atomic<int>       gScrollRow{0};
 std::atomic<bool>      gLeftDown{false};
 std::atomic<bool>      gRightDown{false};
@@ -136,6 +118,8 @@ ll::event::ListenerPtr gMouseListener;
 bool isInventoryLikeScreen(std::string const& screenName) {
     return screenName.find("inventory_screen") != std::string::npos;
 }
+
+bool isShiftDown() noexcept { return (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0; }
 
 std::vector<std::string> wrapUtf8(NativePainter const& p, std::string const& s, float maxW, float scale) {
     std::vector<std::string> lines;
@@ -191,7 +175,7 @@ void drawVanillaTooltip(
     for (auto const& l : bodyLines) {
         boxW = std::max(boxW, p.textWidth(l, kScaleB));
     }
-    boxW = std::clamp(boxW + kPadX * 2.0f + 4.0f, 64.0f, kMaxBody + kPadX * 2.0f + 4.0f);
+    boxW = std::clamp(boxW + kPadX * 2.0f + 4.0f, 52.0f, kMaxBody + kPadX * 2.0f + 4.0f);
 
     float titleH = p.lineHeight(kScaleT) + 1.0f;
     float bodyH  = static_cast<float>(bodyLines.size()) * (p.lineHeight(kScaleB) + 1.0f);
@@ -207,7 +191,6 @@ void drawVanillaTooltip(
     if (ty < 4.0f) ty = 4.0f;
 
     UiRect box{tx, ty, boxW, boxH};
-    // Classic Minecraft tooltip shape (rounded 1px outer dark border + purple inner border)
     auto const kBg     = UiColor::hex(0x100010, 0.94f);
     auto const kPurpHi = UiColor::hex(0x5000FF, 0.50f);
     auto const kPurpLo = UiColor::hex(0x28007F, 0.50f);
@@ -241,11 +224,6 @@ void drawVanillaTooltip(
         cy += 1.0f;
         p.drawText(hint, box.x + kPadX + 2.0f, cy, UiColor::hex(0x7F7F7F), kScaleB, true);
     }
-}
-
-void closePicker() {
-    std::lock_guard lock(gPickerMutex);
-    gPicker = {};
 }
 
 void clearHitLayout() {
@@ -286,7 +264,6 @@ InventoryAnchors resolveInventoryAnchors(::ScreenView& view, UiRect screen) {
 
     auto const& tree = view.mVisualTree.get();
     if (!tree) {
-        // Fallback when visual tree is unavailable
         constexpr float kInvW = 176.0f;
         constexpr float kInvH = 166.0f;
         float           lx    = std::floor((screen.w - kInvW) * 0.5f);
@@ -302,13 +279,12 @@ InventoryAnchors resolveInventoryAnchors(::ScreenView& view, UiRect screen) {
         return readControlRect(ctrl.get());
     };
 
-    auto invRect   = findVisible("player_inventory");
-    auto playerBg  = findVisible("player_bg");
+    auto invRect  = findVisible("player_inventory");
+    auto playerBg = findVisible("player_bg");
     if (!playerBg) playerBg = findVisible("player_preview_border");
     auto armorPanel = findVisible("player_armor_panel");
     auto recipeBook = findVisible("recipe_book");
 
-    // In creative-only inventory tabs where survival player_inventory & player_bg are hidden, stay hidden.
     if (!invRect && !playerBg && !armorPanel) {
         return out;
     }
@@ -338,6 +314,40 @@ InventoryAnchors resolveInventoryAnchors(::ScreenView& view, UiRect screen) {
     return out;
 }
 
+// Returns true if the hovered player inventory item is a registered accessory with an open compatible Curios slot.
+bool canQuickShiftEquip(int invSlot, std::string_view itemId) {
+    if (invSlot < 0 || itemId.empty()) return false;
+    std::lock_guard lock(gModelMutex);
+    if (!gModel.connected || gModel.slots.empty()) return false;
+
+    // Look up compatible slots from synced bagItems (or match by itemId in case inventory changed slightly).
+    SyncedBagItem const* matched = nullptr;
+    for (auto const& b : gModel.bag) {
+        if (b.invSlot == invSlot && b.itemId == itemId) {
+            matched = &b;
+            break;
+        }
+    }
+    if (!matched) {
+        for (auto const& b : gModel.bag) {
+            if (b.itemId == itemId) {
+                matched = &b;
+                break;
+            }
+        }
+    }
+    if (!matched || matched->compatibleSlots.empty()) return false;
+
+    for (auto const& cs : matched->compatibleSlots) {
+        for (auto const& s : gModel.slots) {
+            if (s.slotType == cs && !s.occupied) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 void renderCuriosInventoryUi(
     NativePainter&            p,
     ::ScreenView&             view,
@@ -347,14 +357,12 @@ void renderCuriosInventoryUi(
 ) {
     if (model.slots.empty()) {
         clearHitLayout();
-        closePicker();
         return;
     }
 
     auto anchors = resolveInventoryAnchors(view, screen);
     if (!anchors.valid) {
         clearHitLayout();
-        closePicker();
         return;
     }
 
@@ -362,6 +370,7 @@ void renderCuriosInventoryUi(
     float my        = gMouseY.load(std::memory_order_relaxed);
     bool  panelOpen = gPanelOpen.load(std::memory_order_relaxed);
     bool  onRight   = (cfg.panelSide == "right");
+    bool  hasCursor = InventoryBridge::instance().snapshot().hasCursorItem;
 
     int equippedCount = 0;
     for (auto const& s : model.slots) {
@@ -375,7 +384,7 @@ void renderCuriosInventoryUi(
     bool        hasTip = false;
     std::string tipTitle, tipTag, tipSummary, tipMod, tipHint;
 
-    // 1. Curios toggle button anchored directly to the live player preview box (follows recipe book shifts 1:1)
+    // 1. Curios toggle button anchored directly to live player preview box
     constexpr float kBtnSize = 14.0f;
     float           btnX     = std::clamp(
         std::floor(anchors.playerBox.x + 2.0f + static_cast<float>(cfg.buttonOffsetX)),
@@ -404,15 +413,14 @@ void renderCuriosInventoryUi(
     newLayout.buttonRect = btnRect;
     newLayout.targets.push_back(HitTarget{btnRect, HitKind::TogglePanelBtn});
 
-    if (btnHov) {
+    if (btnHov && !hasCursor) {
         hasTip     = true;
         tipTitle   = "Curios";
         tipTag     = std::format("{}/{}", equippedCount, totalSlots);
         tipSummary = panelOpen ? "アクセサリスロットを閉じる" : "アクセサリスロットを開く";
-        tipHint    = "左クリックで切替";
     }
 
-    // 2. Curios vanilla side panel (strict 18x18 slots, 7px vanilla border padding, optional vanilla scrollbar)
+    // 2. Vanilla Curios side panel (18x18 slots, left of inventory normally, right while recipe/creative book is open)
     if (panelOpen) {
         constexpr float kSlot    = 18.0f;
         constexpr float kPad     = 7.0f;
@@ -431,22 +439,17 @@ void renderCuriosInventoryUi(
         float panelW  = kPad * 2.0f + gridW + scrollW;
         float panelH  = kPad * 2.0f + gridH;
 
-        float px            = 0.0f;
-        bool  placedOnRight = onRight;
+        float px = 0.0f;
         if (onRight || anchors.hasRecipeBook) {
-            // Right of player_inventory (either explicitly configured or because recipe/creative book occupies the left)
-            placedOnRight  = true;
             float desiredX = std::floor(anchors.invRect.right() + 2.0f + static_cast<float>(cfg.panelOffsetX));
             if (desiredX + panelW > screen.w - 2.0f) {
                 desiredX = std::max(2.0f, screen.w - panelW - 2.0f);
             }
             px = desiredX;
         } else {
-            // Classic Curios placement: directly attached to the left of player_inventory
             float desiredX = std::floor(anchors.invRect.x - panelW - 2.0f + static_cast<float>(cfg.panelOffsetX));
             if (desiredX < 2.0f) {
-                placedOnRight = true;
-                desiredX      = std::min(
+                desiredX = std::min(
                     screen.w - panelW - 2.0f,
                     std::floor(anchors.invRect.right() + 2.0f + static_cast<float>(cfg.panelOffsetX))
                 );
@@ -466,14 +469,6 @@ void renderCuriosInventoryUi(
 
         p.vanillaPanel(panel);
 
-        PickerState pickerSnap;
-        {
-            std::lock_guard lock(gPickerMutex);
-            pickerSnap = gPicker;
-        }
-        UiRect pickerAnchorRect{};
-        bool   pickerAnchorVisible = false;
-
         int firstIdx = scrRow * cols;
         int visCount = visRows * cols;
 
@@ -491,19 +486,8 @@ void renderCuriosInventoryUi(
                 kSlot,
             };
 
-            int compatBag = 0;
-            for (auto const& b : model.bag) {
-                if (b.matchesSlotType(slot.slotType)) ++compatBag;
-            }
-
-            bool isAnchor = pickerSnap.open && pickerSnap.slotKey == slot.slotKey && !slot.occupied;
-            if (isAnchor) {
-                pickerAnchorRect    = cell;
-                pickerAnchorVisible = true;
-            }
-
             bool hov = cell.contains(mx, my);
-            p.vanillaSlot(cell, hov, isAnchor);
+            p.vanillaSlot(cell, hov, false);
 
             if (slot.occupied) {
                 float alpha = slot.enabled ? 1.0f : 0.40f;
@@ -511,7 +495,6 @@ void renderCuriosInventoryUi(
                     p.drawIcon(slot.icon, {cell.x + 1.0f, cell.y + 1.0f, 16.0f, 16.0f}, alpha);
                 }
                 if (slot.toggleable) {
-                    // Compact top-left toggle dot (similar to Curios cosmetic indicator)
                     UiRect dot{cell.x + 1.0f, cell.y + 1.0f, 4.0f, 4.0f};
                     p.fillRect(dot, UiColor::hex(0x000000, 0.85f));
                     p.fillRect(
@@ -519,16 +502,15 @@ void renderCuriosInventoryUi(
                         slot.enabled ? UiColor::hex(0x55FF55, 1.0f) : UiColor::hex(0xFF5555, 1.0f)
                     );
                 }
-                if (hov) {
+                if (hov && !hasCursor) {
                     hasTip     = true;
                     tipTitle   = slot.name;
                     tipTag     = std::format("[{}]", slot.label);
                     tipSummary = slot.summary;
                     tipMod     = slot.modName;
-                    tipHint    = slot.toggleable ? "左クリック: 外す / 右クリック: ON/OFF" : "左クリック: 外す";
+                    tipHint    = slot.toggleable ? "右クリック: ON/OFF" : "";
                 }
             } else {
-                // Faithful Curios empty-slot body silhouette
                 auto const& mask = slotSilhouetteFor(slot.slotType);
                 p.drawPixelMask(
                     mask.data(),
@@ -539,117 +521,34 @@ void renderCuriosInventoryUi(
                     UiColor::hex(0x606060, 1.0f),
                     UiColor::hex(0x747474, 1.0f)
                 );
-                if (hov) {
-                    hasTip     = true;
-                    tipTitle   = slot.label;
-                    tipTag     = {};
-                    tipSummary = compatBag > 0 ? std::format("装備可能な所持アイテム: {}個", compatBag)
-                                               : "装備可能な所持アイテムなし";
-                    tipMod     = {};
-                    tipHint    = compatBag > 0 ? "左クリック: アイテムを選んで装備" : "";
+                if (hov && !hasCursor) {
+                    hasTip   = true;
+                    tipTitle = slot.label;
                 }
             }
 
             newLayout.targets.push_back(HitTarget{
                 cell,
                 HitKind::CurioSlot,
-                -1,
                 slot.slotKey,
                 slot.slotType,
                 slot.slotIndex,
                 slot.occupied,
                 slot.toggleable,
-                compatBag,
             });
         }
 
-        // Vanilla scrollbar (only when scrolling is required)
         if (hasScroll) {
             UiRect track{panel.x + kPad + gridW + 2.0f, panel.y + kPad, 12.0f, gridH};
             p.vanillaSlot(track, false, false);
 
             float innerH = track.h - 2.0f;
-            float thumbH = std::max(15.0f, std::floor(innerH * (static_cast<float>(visRows) / static_cast<float>(totalRow))));
-            float frac   = static_cast<float>(scrRow) / static_cast<float>(maxScr);
-            float thumbY = std::floor(track.y + 1.0f + (innerH - thumbH) * frac);
+            float thumbH =
+                std::max(15.0f, std::floor(innerH * (static_cast<float>(visRows) / static_cast<float>(totalRow))));
+            float  frac   = static_cast<float>(scrRow) / static_cast<float>(maxScr);
+            float  thumbY = std::floor(track.y + 1.0f + (innerH - thumbH) * frac);
             UiRect thumb{track.x + 1.0f, thumbY, track.w - 2.0f, thumbH};
             p.vanillaButton(thumb, false, false);
-        }
-
-        // 3. Mode A: Slot-click picker popup (vanilla sub-panel showing only items compatible with the clicked slot)
-        if (pickerSnap.open && pickerAnchorVisible) {
-            std::vector<SyncedBagItem const*> compat;
-            for (auto const& b : model.bag) {
-                if (b.matchesSlotType(pickerSnap.slotType)) {
-                    compat.push_back(&b);
-                }
-            }
-
-            if (compat.empty()) {
-                closePicker();
-            } else {
-                int   pCount = static_cast<int>(std::min<std::size_t>(compat.size(), 15));
-                int   pCols  = std::min(pCount, 5);
-                int   pRows  = (pCount + pCols - 1) / pCols;
-                float popW   = kPad * 2.0f + static_cast<float>(pCols) * kSlot;
-                float popH   = kPad * 2.0f + static_cast<float>(pRows) * kSlot;
-
-                float popX = placedOnRight ? (panel.right() + 2.0f) : (panel.x - popW - 2.0f);
-                if (placedOnRight && popX + popW > screen.w - 2.0f) popX = panel.x - popW - 2.0f;
-                if (!placedOnRight && popX < 2.0f) popX = panel.right() + 2.0f;
-                popX = std::clamp(popX, 2.0f, std::max(2.0f, screen.w - popW - 2.0f));
-                float popY = std::clamp(
-                    std::floor(pickerAnchorRect.y - kPad),
-                    2.0f,
-                    std::max(2.0f, screen.h - popH - 2.0f)
-                );
-
-                UiRect popRect{popX, popY, popW, popH};
-                newLayout.pickerVisible = true;
-                newLayout.pickerRect    = popRect;
-
-                p.vanillaPanel(popRect);
-
-                for (int i = 0; i < pCount; ++i) {
-                    auto const* item = compat[static_cast<std::size_t>(i)];
-                    int         pc   = i % pCols;
-                    int         pr   = i / pCols;
-                    UiRect      pCell{
-                        popRect.x + kPad + static_cast<float>(pc) * kSlot,
-                        popRect.y + kPad + static_cast<float>(pr) * kSlot,
-                        kSlot,
-                        kSlot,
-                    };
-                    bool pHov = pCell.contains(mx, my);
-                    p.vanillaSlot(pCell, pHov, false);
-                    if (!item->icon.empty()) {
-                        p.drawIcon(item->icon, {pCell.x + 1.0f, pCell.y + 1.0f, 16.0f, 16.0f}, 1.0f);
-                    }
-
-                    newLayout.targets.push_back(HitTarget{
-                        pCell,
-                        HitKind::PickerItem,
-                        item->invSlot,
-                        pickerSnap.slotKey,
-                        pickerSnap.slotType,
-                        pickerSnap.slotIndex,
-                        false,
-                        false,
-                        0,
-                    });
-
-                    if (pHov) {
-                        hasTip     = true;
-                        tipTitle   = item->name;
-                        tipTag     = std::format("[{}]", item->slotLabel);
-                        tipSummary = item->summary;
-                        tipMod     = item->modName;
-                        tipHint    = "左クリック: このスロットに装備";
-                    }
-                }
-            }
-        } else if (pickerSnap.open) {
-            closePicker();
         }
     }
 
@@ -718,10 +617,23 @@ void handleMouseInput(ll::event::input::MouseInputEvent& ev) {
     int  action = static_cast<int>(ev.actionButtonId());
     bool isDown = (ev.buttonData() == ::MouseAction::DataDown);
 
-    // Clicking outside all Curios elements closes the picker without consuming vanilla inventory clicks.
+    // Outside Curios button/panel: intercept Shift+Left-Click on vanilla inventory accessories to quick-equip.
     if (!snap.containsInteractive(mx, my)) {
-        if ((action == ::MouseAction::ActionLeft || action == ::MouseAction::ActionRight) && isDown) {
-            closePicker();
+        if (action == ::MouseAction::ActionLeft) {
+            bool prev = gLeftDown.exchange(isDown, std::memory_order_acq_rel);
+            if (isDown && !prev && isShiftDown()) {
+                auto hov = InventoryBridge::instance().snapshot();
+                if (!hov.hasCursorItem && hov.hoveredInvSlot >= 0
+                    && canQuickShiftEquip(hov.hoveredInvSlot, hov.hoveredItemId)) {
+                    ev.cancel();
+                    net::sendActionToServer({
+                        {"action",      "equip_inv"       },
+                        {"invSlot",     hov.hoveredInvSlot},
+                        {"onlyIfEmpty", true              },
+                        {"quiet",       true              },
+                    });
+                }
+            }
         }
         return;
     }
@@ -740,29 +652,13 @@ void handleMouseInput(ll::event::input::MouseInputEvent& ev) {
 
     if (action == ::MouseAction::ActionLeft) {
         bool prev = gLeftDown.exchange(isDown, std::memory_order_acq_rel);
-        ev.cancel();
+        ev.cancel(); // Also prevents vanilla from interpreting panel clicks as outside-inventory item drops.
         if (!isDown || prev) return;
 
-        // Priority 1: Picker items (top-most)
-        for (auto const& t : snap.targets) {
-            if (t.kind == HitKind::PickerItem && t.rect.contains(mx, my)) {
-                net::sendActionToServer({
-                    {"action",    "equip_inv"          },
-                    {"invSlot",   t.invSlot            },
-                    {"slotType",  t.slotType           },
-                    {"slotIndex", static_cast<int>(t.slotIndex)},
-                });
-                closePicker();
-                return;
-            }
-        }
-
-        // Priority 2: Curios toggle button
         for (auto const& t : snap.targets) {
             if (t.kind == HitKind::TogglePanelBtn && t.rect.contains(mx, my)) {
                 bool nextOpen = !gPanelOpen.load(std::memory_order_relaxed);
                 gPanelOpen.store(nextOpen, std::memory_order_relaxed);
-                closePicker();
                 if (nextOpen) {
                     net::sendActionToServer({{"action", "request_sync"}});
                 }
@@ -770,25 +666,13 @@ void handleMouseInput(ll::event::input::MouseInputEvent& ev) {
             }
         }
 
-        // Priority 3: Curios slot
         for (auto const& t : snap.targets) {
             if (t.kind == HitKind::CurioSlot && t.rect.contains(mx, my)) {
-                if (t.occupied) {
-                    closePicker();
-                    net::sendActionToServer({{"action", "unequip"}, {"slot", t.slotKey}});
-                } else {
-                    std::lock_guard lock(gPickerMutex);
-                    if (gPicker.open && gPicker.slotKey == t.slotKey) {
-                        gPicker = {};
-                    } else if (t.compatibleBagCount > 0) {
-                        gPicker.open      = true;
-                        gPicker.slotKey   = t.slotKey;
-                        gPicker.slotType  = t.slotType;
-                        gPicker.slotIndex = t.slotIndex;
-                    } else {
-                        gPicker = {};
-                    }
-                }
+                net::sendActionToServer({
+                    {"action", "slot_click" },
+                    {"slot",   t.slotKey    },
+                    {"shift",  isShiftDown()},
+                });
                 return;
             }
         }
@@ -840,13 +724,8 @@ void updateOverlaySyncState(nlohmann::json const& payload) {
         for (auto const& entry : *it) {
             if (!entry.is_object()) continue;
             SyncedBagItem b;
-            b.invSlot   = entry.value("invSlot", -1);
-            b.itemId    = entry.value("itemId", std::string{});
-            b.name      = entry.value("name", std::string{});
-            b.summary   = entry.value("summary", std::string{});
-            b.icon      = entry.value("icon", std::string{});
-            b.modName   = entry.value("mod", std::string{});
-            b.slotLabel = entry.value("slotLabel", std::string{});
+            b.invSlot = entry.value("invSlot", -1);
+            b.itemId  = entry.value("itemId", std::string{});
             if (auto cit = entry.find("compatibleSlots"); cit != entry.end() && cit->is_array()) {
                 for (auto const& cs : *cit) {
                     if (cs.is_string()) b.compatibleSlots.push_back(cs.get<std::string>());
@@ -868,14 +747,12 @@ void resetOverlayState() {
         gModel = {};
     }
     clearHitLayout();
-    closePicker();
     gScrollRow.store(0, std::memory_order_relaxed);
     gLeftDown.store(false, std::memory_order_relaxed);
     gRightDown.store(false, std::memory_order_relaxed);
 }
 
 void notifyInventoryScreenOpened() {
-    closePicker();
     net::sendActionToServer({{"action", "request_sync"}});
 }
 
@@ -886,14 +763,12 @@ void installCuriosOverlay() {
         auto cfg = game::CuriosManager::instance().configSnapshot();
         if (!cfg.enableClientOverlay) {
             clearHitLayout();
-            closePicker();
             return;
         }
 
         auto ci = ll::service::getClientInstance();
         if (!ci || ci->isPreGame()) {
             clearHitLayout();
-            closePicker();
             return;
         }
 
@@ -927,7 +802,6 @@ void installCuriosOverlay() {
             renderCuriosInventoryUi(painter, view, screen, model, cfg);
         } else {
             clearHitLayout();
-            closePicker();
             if (screenName == "hud_screen") {
                 renderHudMiniBar(painter, screen, model, cfg);
             }

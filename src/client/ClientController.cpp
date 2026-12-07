@@ -3,6 +3,7 @@
 #ifdef LEVI_CURIOS_CLIENT
 
 #include "client/CuriosOverlay.h"
+#include "client/InventoryBridge.h"
 #include "game/CuriosManager.h"
 #include "net/Packets.h"
 
@@ -62,6 +63,7 @@ void resetClientState() {
         gEquipped.clear();
     }
     ui::resetOverlayState();
+    InventoryBridge::instance().reset();
 }
 
 } // namespace
@@ -125,6 +127,7 @@ void clientForEachEquipped(LeviCuriosEquipVisitor visitor, void* userData) {
 
 void registerClientController() {
     resetClientState();
+    InventoryBridge::instance().install();
     ui::installCuriosOverlay();
     auto& bus = ll::event::EventBus::getInstance();
 
@@ -177,6 +180,7 @@ void registerClientController() {
 
 void unregisterClientController() {
     ui::uninstallCuriosOverlay();
+    InventoryBridge::instance().uninstall();
     if (gClientTickListener) {
         ll::event::EventBus::getInstance().removeListener(gClientTickListener);
         gClientTickListener.reset();

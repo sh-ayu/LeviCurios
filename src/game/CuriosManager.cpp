@@ -10,8 +10,15 @@
 #include "ll/api/service/Bedrock.h"
 #include "mc/deps/nbt/CompoundTag.h"
 #include "mc/deps/nbt/Tag.h"
+#include "mc/network/packet/InventorySlotPacket.h"
+#include "mc/network/packet/InventorySlotPacketPayload.h"
+#include "mc/world/ContainerID.h"
+#include "mc/world/PlayerUIContainer.h"
 #include "mc/world/actor/player/Inventory.h"
 #include "mc/world/actor/player/Player.h"
+#include "mc/world/actor/player/PlayerUISlot.h"
+#include "mc/world/containers/ContainerEnumName.h"
+#include "mc/world/containers/FullContainerName.h"
 #include "mc/world/item/ItemStack.h"
 #include "mc/world/item/SaveContext.h"
 #include "mc/world/item/SaveContextFactory.h"
@@ -30,6 +37,21 @@ std::string slotLabelFor(core::CuriosRegistry const& reg, core::CuriosConfig con
         }
     }
     return core::CuriosRegistry::makeSlotKey(slotType, index);
+}
+
+void setPlayerCursorAndSync(::Player& player, ::ItemStack const& nextCursor) {
+    player.setPlayerUIItem(::PlayerUISlot::CursorSelected, nextCursor, true);
+    ::FullContainerName fullName{};
+    fullName.mName = ::ContainerEnumName::CursorContainer;
+    ::InventorySlotPacketPayload payload(
+        ::ContainerID::PlayerOnlyUi,
+        static_cast<int>(::PlayerUISlot::CursorSelected),
+        nextCursor,
+        fullName,
+        ::ItemStack::EMPTY_ITEM()
+    );
+    ::InventorySlotPacket pkt(std::move(payload));
+    player.sendNetworkPacket(pkt);
 }
 
 } // namespace
@@ -482,7 +504,9 @@ bool CuriosManager::equipFromInventorySlot(
     ::Player&        player,
     int              invSlot,
     std::string_view targetSlot,
-    std::int32_t     targetIndex
+    std::int32_t     targetIndex,
+    bool             onlyIfEmpty,
+    bool             quiet
 ) {
     auto& inv  = player.getInventory();
     int   size = inv.getContainerSize();
@@ -494,8 +518,35 @@ bool CuriosManager::equipFromInventorySlot(
     auto def = mRegistry.findItem(stack.getTypeName());
     if (!def) return false;
 
+    std::string  resolvedSlot(targetSlot);
+    std::int32_t resolvedIndex = targetIndex;
+
+    if (onlyIfEmpty && resolvedSlot.empty()) {
+        ensureWorldContext();
+        auto            cfg = configSnapshot();
+        std::lock_guard lock(mMutex);
+        auto&           st = getOrLoadLocked(player);
+        if (!def->allowDuplicate && st.loadout.findEquipped(def->itemId).has_value()) {
+            return false;
+        }
+        bool foundEmpty = false;
+        for (auto const& stName : def->compatibleSlots) {
+            auto count = mRegistry.getSlotCount(stName, cfg);
+            for (std::uint32_t i = 0; i < count; ++i) {
+                if (st.loadout.get(stName, i) == nullptr) {
+                    resolvedSlot  = stName;
+                    resolvedIndex = static_cast<std::int32_t>(i);
+                    foundEmpty    = true;
+                    break;
+                }
+            }
+            if (foundEmpty) break;
+        }
+        if (!foundEmpty) return false;
+    }
+
     ::ItemStack swapped;
-    if (!equipStack(player, stack, targetSlot, targetIndex, &swapped)) return false;
+    if (!equipStack(player, stack, resolvedSlot, resolvedIndex, &swapped)) return false;
 
     if (stack.mCount > 1) {
         ::ItemStack remaining = stack.clone();
@@ -512,11 +563,96 @@ bool CuriosManager::equipFromInventorySlot(
     player.sendInventory(false);
     syncPlayerState(player, true);
 
-    player.sendMessage(std::format("§a[LeviCurios] §f{}§7 を装備しました。", def->displayName));
+    if (!quiet) {
+        player.sendMessage(std::format("§a[LeviCurios] §f{}§7 を装備しました。", def->displayName));
+    }
     return true;
 }
 
-bool CuriosManager::unequipSlot(::Player& player, std::string_view slotType, std::uint32_t index) {
+bool CuriosManager::handleSlotClick(::Player& player, std::string_view slotType, std::uint32_t index, bool shift) {
+    ensureWorldContext();
+
+    if (shift) {
+        return unequipSlot(player, slotType, index, true);
+    }
+
+    ::ItemStack cursor =
+        player.mPlayerUIContainer->getItem(static_cast<int>(::PlayerUISlot::CursorSelected)).clone();
+    bool hasCursor = !cursor.isNull() && cursor.mCount > 0;
+
+    if (hasCursor) {
+        bool slotOccupied = false;
+        {
+            std::lock_guard lock(mMutex);
+            auto&           st = getOrLoadLocked(player);
+            slotOccupied       = (st.loadout.get(slotType, index) != nullptr);
+        }
+        // Vanilla armor-slot rule: cannot swap a stack of >1 items into an already-occupied slot.
+        if (slotOccupied && cursor.mCount > 1) return false;
+
+        ::ItemStack swapped;
+        if (!equipStack(player, cursor, slotType, static_cast<std::int32_t>(index), &swapped)) {
+            return false;
+        }
+
+        if (cursor.mCount > 1) {
+            cursor.remove(1);
+            setPlayerCursorAndSync(player, cursor);
+        } else if (!swapped.isNull()) {
+            setPlayerCursorAndSync(player, swapped);
+        } else {
+            setPlayerCursorAndSync(player, ::ItemStack::EMPTY_ITEM());
+        }
+        syncPlayerState(player, true);
+        return true;
+    }
+
+    // Empty cursor -> pick up equipped item directly onto the mouse cursor (vanilla behavior).
+    core::EquippedRecord                existing;
+    std::optional<core::RegisteredItem> def;
+    {
+        std::lock_guard lock(mMutex);
+        auto&           st  = getOrLoadLocked(player);
+        auto const*     rec = st.loadout.get(slotType, index);
+        if (!rec) return false;
+        def = mRegistry.findItem(rec->itemId);
+        if (!def) return false;
+        existing = *rec;
+    }
+
+    auto stack = deserializeStack(existing.itemId, existing.snbt);
+    if (def->canUnequip) {
+        core::CuriosRegistry::CallbackScope scope(mRegistry);
+        std::string                         stStr(slotType);
+        LeviCuriosSlotRef                   ref{stStr.c_str(), index};
+        if (!def->canUnequip(def->userData, &player, &ref, &stack)) {
+            return false;
+        }
+    }
+
+    {
+        std::lock_guard lock(mMutex);
+        auto&           st  = getOrLoadLocked(player);
+        auto            old = st.loadout.unequip(slotType, index);
+        if (!old) return false;
+        st.dirty = true;
+        savePlayerLocked(player.getUuid().asString(), st);
+    }
+
+    setPlayerCursorAndSync(player, stack);
+
+    if (def->onUnequip) {
+        core::CuriosRegistry::CallbackScope scope(mRegistry);
+        std::string                         stStr(slotType);
+        LeviCuriosSlotRef                   ref{stStr.c_str(), index};
+        def->onUnequip(def->userData, &player, &ref, &stack);
+    }
+
+    syncPlayerState(player, true);
+    return true;
+}
+
+bool CuriosManager::unequipSlot(::Player& player, std::string_view slotType, std::uint32_t index, bool quiet) {
     ensureWorldContext();
 
     core::EquippedRecord                existing;
@@ -560,7 +696,9 @@ bool CuriosManager::unequipSlot(::Player& player, std::string_view slotType, std
     }
 
     syncPlayerState(player, true);
-    player.sendMessage(std::format("§e[LeviCurios] §f{}§7 を外しました。", def->displayName));
+    if (!quiet) {
+        player.sendMessage(std::format("§e[LeviCurios] §f{}§7 を外しました。", def->displayName));
+    }
     return true;
 }
 
@@ -986,11 +1124,20 @@ void CuriosManager::handleClientAction(::NetworkIdentifier const& netId, nlohman
         equipFromSelectedHand(*player);
         return;
     }
+    if (action == "slot_click") {
+        if (auto parsed = core::CuriosRegistry::parseSlotKey(body.value("slot", std::string{}))) {
+            bool shift = body.value("shift", false);
+            handleSlotClick(*player, parsed->first, parsed->second, shift);
+        }
+        return;
+    }
     if (action == "equip_inv") {
-        int         invSlot    = body.value("invSlot", -1);
-        auto        targetType = body.value("slotType", std::string{});
-        std::int32_t targetIdx = body.value("slotIndex", -1);
-        equipFromInventorySlot(*player, invSlot, targetType, targetIdx);
+        int          invSlot     = body.value("invSlot", -1);
+        auto         targetType  = body.value("slotType", std::string{});
+        std::int32_t targetIdx   = body.value("slotIndex", -1);
+        bool         onlyIfEmpty = body.value("onlyIfEmpty", false);
+        bool         quiet       = body.value("quiet", false);
+        equipFromInventorySlot(*player, invSlot, targetType, targetIdx, onlyIfEmpty, quiet);
         return;
     }
     if (action == "unequip") {
