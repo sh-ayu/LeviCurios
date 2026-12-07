@@ -720,23 +720,9 @@ void handleMouseInput(ll::event::input::MouseInputEvent& ev) {
     if (action == ::MouseAction::ActionLeft) {
         bool prev = gLeftDown.exchange(isDown, std::memory_order_acq_rel);
         ev.cancel(); // Also prevents vanilla from interpreting panel clicks as outside-inventory item drops.
+        if (!isDown || prev) return;
 
         auto bridge = InventoryBridge::instance().snapshot();
-
-        // Support drag-and-drop release onto a Curios slot while holding an item on cursor
-        if (!isDown) {
-            if (prev && bridge.hasCursorItem) {
-                for (auto const& t : snap.targets) {
-                    if (t.kind != HitKind::CurioSlot || !t.rect.contains(mx, my)) continue;
-                    if (t.occupied && bridge.cursorCount > 1) return;
-                    if (!canItemEquipInSlotType(bridge.cursorItemId, t.slotType)) return;
-                    InventoryBridge::instance().queuePlaceAndEquip(t.slotType, t.slotIndex);
-                    return;
-                }
-            }
-            return;
-        }
-        if (prev) return;
 
         for (auto const& t : snap.targets) {
             if (t.kind == HitKind::TogglePanelBtn && t.rect.contains(mx, my)) {

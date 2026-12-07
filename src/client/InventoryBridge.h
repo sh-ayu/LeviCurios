@@ -56,8 +56,6 @@ private:
         int           originInvSlot{-1};
         std::string   targetSlotType;
         std::uint32_t targetSlotIndex{0};
-        bool          placedBack{false};
-        int           waitTicks{0};
     };
 
     struct PendingPickUp {

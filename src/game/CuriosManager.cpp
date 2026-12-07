@@ -506,8 +506,18 @@ bool CuriosManager::equipFromInventorySlot(
     int   size = inv.getContainerSize();
     if (invSlot < 0 || invSlot >= size) return false;
 
-    auto const& stack = inv.getItem(invSlot);
-    if (stack.isNull()) return false;
+    bool        fromCursor = false;
+    ::ItemStack stack      = inv.getItem(invSlot).clone();
+    if (stack.isNull()) {
+        // Fallback if client's Place request is still in flight and item sits in PlayerUI cursor slot.
+        auto const& uiCur = player.mPlayerUIContainer->getItem(static_cast<int>(::PlayerUISlot::CursorSelected));
+        if (!uiCur.isNull() && uiCur.mCount > 0) {
+            stack      = uiCur.clone();
+            fromCursor = true;
+        } else {
+            return false;
+        }
+    }
 
     auto def = mRegistry.findItem(stack.getTypeName());
     if (!def) return false;
@@ -545,7 +555,27 @@ bool CuriosManager::equipFromInventorySlot(
     int         pickUpSlot = -1;
     std::string pickUpId;
 
-    if (stack.mCount > 1) {
+    if (fromCursor) {
+        if (stack.mCount > 1) {
+            ::ItemStack remaining = stack.clone();
+            remaining.remove(1);
+            player.setPlayerUIItem(::PlayerUISlot::CursorSelected, remaining, true);
+        } else {
+            player.setPlayerUIItem(::PlayerUISlot::CursorSelected, ::ItemStack::EMPTY_ITEM(), true);
+        }
+        if (!swapped.isNull()) {
+            int dstSlot = inv.getItem(invSlot).isNull() ? invSlot : findEmptyPlayerInvSlot(player);
+            if (dstSlot >= 0) {
+                inv.setItem(dstSlot, swapped);
+                if (pickUpSwapped) {
+                    pickUpSlot = dstSlot;
+                    pickUpId   = swapped.getTypeName();
+                }
+            } else {
+                giveStackToPlayer(player, swapped);
+            }
+        }
+    } else if (stack.mCount > 1) {
         ::ItemStack remaining = stack.clone();
         remaining.remove(1);
         inv.setItem(invSlot, remaining);

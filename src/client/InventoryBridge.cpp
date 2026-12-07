@@ -269,8 +269,6 @@ bool InventoryBridge::queuePlaceAndEquip(std::string slotType, std::uint32_t slo
     op.originInvSlot    = mCursorOriginInvSlot;
     op.targetSlotType   = std::move(slotType);
     op.targetSlotIndex  = slotIndex;
-    op.placedBack       = false;
-    op.waitTicks        = 0;
     mPendingEquip       = std::move(op);
     return true;
 }
@@ -400,84 +398,59 @@ void InventoryBridge::onAfterTakePlace(
 }
 
 void InventoryBridge::processPendingActions(ContainerScreenController& ctrl) noexcept {
-    // 1. Pending equip from vanilla cursor: place item back to its vanilla slot first, then send equip_inv.
+    // 1. Pending equip from vanilla cursor: place back and immediately dispatch equip_inv in the same tick
+    //    so the item does not visibly linger in the vanilla inventory slot.
     std::optional<PendingPlaceAndEquip> equipOp;
-    bool                                shouldSendEquip = false;
     {
         std::lock_guard lock(mMutex);
         if (mPendingEquip.has_value()) {
-            equipOp = *mPendingEquip;
+            equipOp = std::move(mPendingEquip);
+            mPendingEquip.reset();
         }
     }
 
     if (equipOp.has_value()) {
-        if (!equipOp->placedBack) {
-            std::string placeCol = equipOp->originCollection;
-            int         placeIdx = equipOp->originIndex;
-            int         placeInv = equipOp->originInvSlot;
+        std::string placeCol = equipOp->originCollection;
+        int         placeIdx = equipOp->originIndex;
+        int         placeInv = equipOp->originInvSlot;
 
-            // Validate that origin slot is empty (or can receive back); otherwise fall back to any empty slot.
-            bool canUseOrigin = false;
-            if (!placeCol.empty() && placeIdx >= 0 && placeInv >= 0) {
-                try {
-                    auto const& st = ctrl._getItemStack(placeCol, placeIdx);
-                    if (st.isNull() || st.mCount == 0) {
-                        canUseOrigin = true;
-                    }
-                } catch (...) {
+        bool canUseOrigin = false;
+        if (!placeCol.empty() && placeIdx >= 0 && placeInv >= 0) {
+            try {
+                auto const& st = ctrl._getItemStack(placeCol, placeIdx);
+                if (st.isNull() || st.mCount == 0) {
+                    canUseOrigin = true;
                 }
+            } catch (...) {
             }
-            if (!canUseOrigin) {
-                if (findEmptySlotForPlaceBack(ctrl, placeCol, placeIdx)) {
-                    placeInv = mapCollectionToPlayerInvSlot(placeCol, placeIdx);
-                } else {
-                    std::lock_guard lock(mMutex);
-                    mPendingEquip.reset();
-                    placeInv = -1;
-                }
+        }
+        if (!canUseOrigin) {
+            if (findEmptySlotForPlaceBack(ctrl, placeCol, placeIdx)) {
+                placeInv = mapCollectionToPlayerInvSlot(placeCol, placeIdx);
+            } else {
+                placeInv = -1;
             }
+        }
 
-            if (placeInv >= 0) {
-                try {
-                    ctrl._handlePlaceAll(placeCol, placeIdx);
-                } catch (...) {
-                }
-                std::lock_guard lock(mMutex);
-                if (mPendingEquip.has_value()) {
-                    mPendingEquip->originCollection = placeCol;
-                    mPendingEquip->originIndex      = placeIdx;
-                    mPendingEquip->originInvSlot    = placeInv;
-                    mPendingEquip->placedBack       = true;
-                    mPendingEquip->waitTicks        = 2;
-                    mCursorOriginCollection.clear();
-                    mCursorOriginIndex   = -1;
-                    mCursorOriginInvSlot = -1;
-                }
+        if (placeInv >= 0) {
+            try {
+                ctrl._handlePlaceAll(placeCol, placeIdx);
+            } catch (...) {
             }
-        } else {
-            PendingPlaceAndEquip toSend;
             {
                 std::lock_guard lock(mMutex);
-                if (mPendingEquip.has_value()) {
-                    if (mPendingEquip->waitTicks > 0) {
-                        --mPendingEquip->waitTicks;
-                    } else {
-                        toSend          = *mPendingEquip;
-                        shouldSendEquip = true;
-                        mPendingEquip.reset();
-                    }
-                }
+                mCursorOriginCollection.clear();
+                mCursorOriginIndex   = -1;
+                mCursorOriginInvSlot = -1;
             }
-            if (shouldSendEquip && toSend.originInvSlot >= 0) {
-                net::sendActionToServer({
-                    {"action",        "equip_inv"                         },
-                    {"invSlot",       toSend.originInvSlot                },
-                    {"slotType",      toSend.targetSlotType               },
-                    {"slotIndex",     static_cast<int>(toSend.targetSlotIndex)},
-                    {"quiet",         true                                },
-                    {"pickUpSwapped", true                                },
-                });
-            }
+            net::sendActionToServer({
+                {"action",        "equip_inv"                               },
+                {"invSlot",       placeInv                                  },
+                {"slotType",      equipOp->targetSlotType                   },
+                {"slotIndex",     static_cast<int>(equipOp->targetSlotIndex)},
+                {"quiet",         true                                      },
+                {"pickUpSwapped", true                                      },
+            });
         }
         return;
     }
