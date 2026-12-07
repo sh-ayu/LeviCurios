@@ -19,6 +19,10 @@
 - [x] `マイ1.26.60.05インスタンス\mods\LeviCurios` へ配置し SHA-256 一致を確認
 - [x] `マイ1.26.60.05インスタンス` 起動ログ（`logs/latest.log`）にて `LeviCurios v1.0.0 loaded (abi=1, target=client)` / `LeviCurios enabled successfully.`（エラー・警告なし）を確認
 - [x] 実機での本家 Curios 風 UI（プレイヤー枠左上ボタン・一覧開閉に連動した左右配置・18×18 スロット・部位シルエット）をユーザー確認済み
+- [x] 公開リリース完了: `https://github.com/sh-ayu/LeviCurios` / タグ `v1.0.0`（`lip.toml` format=4 + `tooth.json` format=3 + `assets/icon.png` 512×512 + `README.md`/`README.ja.md`）
+  - `LeviCurios-client-windows-x64.zip`: ZIP SHA-256 `BB15F6CE492CDF8A5028DDD46B979D6E3212A5E997C5A5862DCC5558B4377629`（ダウンロード＆内容照合一致）
+  - `LeviCurios-server-windows-x64.zip`: ZIP SHA-256 `227FCE60A6CE3F6D89C1067D0D043B3DA3C79A65570BC58C43D86A5EF01F8362`（ダウンロード＆内容照合一致）
+  - `assets/icon.png` raw URL HTTP 200 確認済み（LeviMC カタログ掲載は公式 Discover に委任）
 
 ## 未確認（残確認項目）
 - [ ] 実機での装備着脱・方式A スロットクリック選択ポップアップ（`Artifacts` 移行後に実アイテムで確認）
