@@ -1,3 +1,6 @@
+// xmake's release mode appends -DNDEBUG after add_undefines, so force assertions on here.
+#undef NDEBUG
+
 #include "core/CuriosConfig.h"
 #include "core/CuriosLoadout.h"
 #include "core/CuriosRegistry.h"
