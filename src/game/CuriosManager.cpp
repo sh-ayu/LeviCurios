@@ -1,8 +1,11 @@
 #include "game/CuriosManager.h"
 
+#include "core/JsonUtil.h"
+#include "mod/Entry.h"
 #include "net/Packets.h"
 
 #include <algorithm>
+#include <exception>
 #include <format>
 #include <vector>
 
@@ -94,13 +97,26 @@ bool CuriosManager::reloadConfig() {
         if (mDataDir.empty()) return false;
         cfgPath = mDataDir / "config.json";
     }
-    auto loaded = core::CuriosConfig::loadOrCreate(cfgPath);
-    {
-        std::lock_guard lock(mMutex);
-        mConfig = std::move(loaded);
+    try {
+        std::vector<std::string> warnings;
+        auto                     loaded = core::CuriosConfig::loadOrCreate(cfgPath, &warnings);
+        auto&                    logger = LeviCuriosMod::getInstance().getSelf().getLogger();
+        for (auto const& w : warnings) {
+            logger.warn("config.json (reload): {}", w);
+        }
+        {
+            std::lock_guard lock(mMutex);
+            mConfig = std::move(loaded);
+        }
+        syncAllOnlinePlayers();
+        return true;
+    } catch (std::exception const& e) {
+        LeviCuriosMod::getInstance().getSelf().getLogger().warn("Failed to reload config.json: {}", e.what());
+        return false;
+    } catch (...) {
+        LeviCuriosMod::getInstance().getSelf().getLogger().warn("Failed to reload config.json (unknown error)");
+        return false;
     }
-    syncAllOnlinePlayers();
-    return true;
 }
 
 std::string CuriosManager::serializeStack(::ItemStack const& stack) {
@@ -1153,66 +1169,96 @@ void CuriosManager::syncAllOnlinePlayers() {
     });
 }
 
-void CuriosManager::handleClientHello(::NetworkIdentifier const& netId, nlohmann::json const&) {
-    auto* player = findPlayerByNetId(netId);
-    if (!player) return;
-    ensureWorldContext();
-    {
-        std::lock_guard lock(mMutex);
-        auto&           st    = getOrLoadLocked(*player);
-        st.hasCompanionClient = true;
+void CuriosManager::handleClientHello(::NetworkIdentifier const& netId, nlohmann::json const& body) {
+    try {
+        if (!body.is_object()) {
+            LeviCuriosMod::getInstance().getSelf().getLogger().warn(
+                "Dropped malformed levicurios:hello payload (expected object, got {})",
+                body.type_name()
+            );
+            return;
+        }
+        auto* player = findPlayerByNetId(netId);
+        if (!player) return;
+        ensureWorldContext();
+        {
+            std::lock_guard lock(mMutex);
+            auto&           st    = getOrLoadLocked(*player);
+            st.hasCompanionClient = true;
+        }
+        syncPlayerState(*player, true);
+    } catch (std::exception const& e) {
+        LeviCuriosMod::getInstance().getSelf().getLogger().warn("Error in handleClientHello: {}", e.what());
+    } catch (...) {
+        LeviCuriosMod::getInstance().getSelf().getLogger().warn("Unknown error in handleClientHello");
     }
-    syncPlayerState(*player, true);
 }
 
 void CuriosManager::handleClientAction(::NetworkIdentifier const& netId, nlohmann::json const& body) {
-    auto* player = findPlayerByNetId(netId);
-    if (!player) return;
+    try {
+        auto parsedAction = core::jsonutil::parseClientAction(body);
+        if (!parsedAction.valid) {
+            LeviCuriosMod::getInstance().getSelf().getLogger().warn(
+                "Dropped malformed levicurios:action payload: {}",
+                parsedAction.error
+            );
+            return;
+        }
 
-    auto action = body.value("action", std::string{});
-    if (action == "request_sync") {
-        {
-            std::lock_guard lock(mMutex);
-            getOrLoadLocked(*player).hasCompanionClient = true;
+        auto* player = findPlayerByNetId(netId);
+        if (!player) return;
+
+        auto const& action = parsedAction.action;
+        if (action == "request_sync") {
+            {
+                std::lock_guard lock(mMutex);
+                getOrLoadLocked(*player).hasCompanionClient = true;
+            }
+            syncPlayerState(*player, true);
+            return;
         }
-        syncPlayerState(*player, true);
-        return;
-    }
-    if (action == "open_form") {
-        openEquipmentForm(*player);
-        return;
-    }
-    if (action == "equip_hand") {
-        equipFromSelectedHand(*player);
-        return;
-    }
-    if (action == "unequip_to_cursor") {
-        if (auto parsed = core::CuriosRegistry::parseSlotKey(body.value("slot", std::string{}))) {
-            unequipToCursor(*player, parsed->first, parsed->second);
+        if (action == "open_form") {
+            openEquipmentForm(*player);
+            return;
         }
-        return;
-    }
-    if (action == "equip_inv") {
-        int          invSlot       = body.value("invSlot", -1);
-        auto         targetType    = body.value("slotType", std::string{});
-        std::int32_t targetIdx     = body.value("slotIndex", -1);
-        bool         onlyIfEmpty   = body.value("onlyIfEmpty", false);
-        bool         quiet         = body.value("quiet", false);
-        bool         pickUpSwapped = body.value("pickUpSwapped", false);
-        equipFromInventorySlot(*player, invSlot, targetType, targetIdx, onlyIfEmpty, quiet, pickUpSwapped);
-        return;
-    }
-    if (action == "unequip") {
-        if (auto parsed = core::CuriosRegistry::parseSlotKey(body.value("slot", std::string{}))) {
-            unequipSlot(*player, parsed->first, parsed->second, body.value("quiet", false));
+        if (action == "equip_hand") {
+            equipFromSelectedHand(*player);
+            return;
         }
-        return;
-    }
-    if (action == "toggle") {
-        if (auto parsed = core::CuriosRegistry::parseSlotKey(body.value("slot", std::string{}))) {
-            toggleSlot(*player, parsed->first, parsed->second);
+        if (action == "unequip_to_cursor") {
+            if (auto parsed = core::CuriosRegistry::parseSlotKey(parsedAction.slot)) {
+                unequipToCursor(*player, parsed->first, parsed->second);
+            }
+            return;
         }
-        return;
+        if (action == "equip_inv") {
+            equipFromInventorySlot(
+                *player,
+                parsedAction.invSlot,
+                parsedAction.slotType,
+                parsedAction.slotIndex,
+                parsedAction.onlyIfEmpty,
+                parsedAction.quiet,
+                parsedAction.pickUpSwapped
+            );
+            return;
+        }
+        if (action == "unequip") {
+            if (auto parsed = core::CuriosRegistry::parseSlotKey(parsedAction.slot)) {
+                unequipSlot(*player, parsed->first, parsed->second, parsedAction.quiet);
+            }
+            return;
+        }
+        if (action == "toggle") {
+            if (auto parsed = core::CuriosRegistry::parseSlotKey(parsedAction.slot)) {
+                toggleSlot(*player, parsed->first, parsed->second);
+            }
+            return;
+        }
+    } catch (std::exception const& e) {
+        LeviCuriosMod::getInstance().getSelf().getLogger().warn("Error in handleClientAction: {}", e.what());
+    } catch (...) {
+        LeviCuriosMod::getInstance().getSelf().getLogger().warn("Unknown error in handleClientAction");
     }
 }
 

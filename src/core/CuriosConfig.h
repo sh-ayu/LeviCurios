@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "nlohmann/json.hpp"
 
@@ -29,9 +30,12 @@ struct CuriosConfig {
     int         panelOffsetY{0};        // fine-tune Curios panel Y
 
     [[nodiscard]] nlohmann::json toJson() const;
-    static CuriosConfig          fromJson(nlohmann::json const& j);
-    static CuriosConfig          loadOrCreate(std::filesystem::path const& path);
-    bool                         save(std::filesystem::path const& path) const;
+    static CuriosConfig fromJson(nlohmann::json const& j, std::vector<std::string>* outWarnings = nullptr);
+    static CuriosConfig loadOrCreate(
+        std::filesystem::path const& path,
+        std::vector<std::string>*    outWarnings = nullptr
+    );
+    bool save(std::filesystem::path const& path) const;
 };
 
 } // namespace levicurios::core

@@ -5,7 +5,9 @@
 #include "client/InventoryBridge.h"
 #include "client/NativePainter.h"
 #include "client/SlotIcons.h"
+#include "core/JsonUtil.h"
 #include "game/CuriosManager.h"
+#include "mod/Entry.h"
 #include "net/Packets.h"
 
 #include <algorithm>
@@ -13,6 +15,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <exception>
 #include <format>
 #include <mutex>
 #include <optional>
@@ -911,50 +914,51 @@ void handleMouseInput(ll::event::input::MouseInputEvent& ev) {
 } // namespace
 
 void updateOverlaySyncState(nlohmann::json const& payload) {
-    OverlayModel next;
-    next.connected = true;
+    try {
+        auto parsed = core::jsonutil::parseSyncPayload(payload);
+        if (!parsed.valid) return;
 
-    if (auto it = payload.find("slots"); it != payload.end() && it->is_array()) {
-        for (auto const& entry : *it) {
-            if (!entry.is_object()) continue;
+        OverlayModel next;
+        next.connected = true;
+        next.slots.reserve(parsed.slots.size());
+        for (auto& ps : parsed.slots) {
             SyncedSlot s;
-            s.slotKey    = entry.value("slot", std::string{});
-            s.slotType   = entry.value("slotType", std::string{});
-            s.slotIndex  = entry.value("slotIndex", 0u);
-            s.label      = entry.value("label", std::string{});
-            s.itemId     = entry.value("itemId", std::string{});
-            s.occupied   = !s.itemId.empty();
-            s.name       = entry.value("name", std::string{});
-            s.summary    = entry.value("summary", std::string{});
-            s.icon       = entry.value("icon", std::string{});
-            s.modName    = entry.value("mod", std::string{});
-            s.enabled    = entry.value("enabled", true);
-            s.toggleable = entry.value("toggle", false);
+            s.slotKey    = std::move(ps.slotKey);
+            s.slotType   = std::move(ps.slotType);
+            s.slotIndex  = ps.slotIndex;
+            s.label      = std::move(ps.label);
+            s.itemId     = std::move(ps.itemId);
+            s.occupied   = ps.occupied;
+            s.name       = std::move(ps.name);
+            s.summary    = std::move(ps.summary);
+            s.icon       = std::move(ps.icon);
+            s.modName    = std::move(ps.modName);
+            s.enabled    = ps.enabled;
+            s.toggleable = ps.toggleable;
             next.slots.push_back(std::move(s));
         }
-    }
 
-    if (auto it = payload.find("bagItems"); it != payload.end() && it->is_array()) {
-        for (auto const& entry : *it) {
-            if (!entry.is_object()) continue;
+        next.bag.reserve(parsed.bag.size());
+        for (auto& pb : parsed.bag) {
             SyncedBagItem b;
-            b.invSlot = entry.value("invSlot", -1);
-            b.itemId  = entry.value("itemId", std::string{});
-            b.icon    = entry.value("icon", std::string{});
-            if (auto cit = entry.find("compatibleSlots"); cit != entry.end() && cit->is_array()) {
-                for (auto const& cs : *cit) {
-                    if (cs.is_string()) b.compatibleSlots.push_back(cs.get<std::string>());
-                }
-            }
-            if (b.invSlot >= 0 && !b.itemId.empty()) {
-                next.bag.push_back(std::move(b));
-            }
+            b.invSlot         = pb.invSlot;
+            b.itemId          = std::move(pb.itemId);
+            b.icon            = std::move(pb.icon);
+            b.compatibleSlots = std::move(pb.compatibleSlots);
+            next.bag.push_back(std::move(b));
         }
-    }
 
-    std::lock_guard lock(gModelMutex);
-    gModel = std::move(next);
-    gUnequipGuardUntilMs.store(0, std::memory_order_release);
+        std::lock_guard lock(gModelMutex);
+        gModel = std::move(next);
+        gUnequipGuardUntilMs.store(0, std::memory_order_release);
+    } catch (std::exception const& e) {
+        LeviCuriosMod::getInstance().getSelf().getLogger().warn(
+            "Exception in updateOverlaySyncState: {}",
+            e.what()
+        );
+    } catch (...) {
+        LeviCuriosMod::getInstance().getSelf().getLogger().warn("Unknown exception in updateOverlaySyncState");
+    }
 }
 
 void resetOverlayState() {

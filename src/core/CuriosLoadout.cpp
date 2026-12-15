@@ -1,4 +1,5 @@
 #include "core/CuriosLoadout.h"
+#include "core/JsonUtil.h"
 
 namespace levicurios::core {
 
@@ -224,13 +225,13 @@ PlayerLoadout PlayerLoadout::fromJson(nlohmann::json const& j) {
         if (!val.is_object()) continue;
         auto parsedKey = CuriosRegistry::parseSlotKey(rawKey);
         if (!parsedKey) continue;
-        auto itemId = val.value("itemId", std::string{});
+        auto itemId = jsonutil::readString(val, "itemId", {});
         if (itemId.empty()) continue;
 
         EquippedRecord rec;
         rec.itemId  = std::move(itemId);
-        rec.snbt    = val.value("snbt", std::string{});
-        rec.enabled = val.value("enabled", true);
+        rec.snbt    = jsonutil::readString(val, "snbt", {});
+        rec.enabled = jsonutil::readBool(val, "enabled", true);
         out.mSlots[CuriosRegistry::makeSlotKey(parsedKey->first, parsedKey->second)] = std::move(rec);
     }
     return out;

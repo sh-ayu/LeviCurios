@@ -1,12 +1,16 @@
 #include "core/CuriosConfig.h"
 #include "core/CuriosLoadout.h"
 #include "core/CuriosRegistry.h"
+#include "core/JsonUtil.h"
 #include "core/PlayerStore.h"
 #include "levicurios/Api.hpp"
 
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <string>
+#include <vector>
 
 #define REQUIRE(expr)                                                                                  \
     do {                                                                                               \
@@ -213,6 +217,192 @@ void testPublicHeaderCompileAndNullSafety() {
     moved.reset();
 }
 
+void testConfigTypeMismatchAndMalformedFile() {
+    nlohmann::json badTypes = {
+        {"schemaVersion",          "one"                                         },
+        {"dropAccessoriesOnDeath", 123                                           },
+        {"allowRightClickEquip",   "false"                                       },
+        {"openMenuKeyVk",          "K"                                           },
+        {"enableClientOverlay",    "true"                                        },
+        {"showEquippedHud",        1                                             },
+        {"panelSide",              42                                            },
+        {"maxVisibleSlots",        "8"                                           },
+        {"buttonOffsetX",          true                                          },
+        {"buttonOffsetY",          1.5                                           },
+        {"panelOffsetX",           nlohmann::json::array({1, 2})                 },
+        {"panelOffsetY",           nullptr                                       },
+        {"slotOverrides",          {{"ring", "two"}, {"feet", 2}, {"bad", true}} },
+    };
+
+    std::vector<std::string> warnings;
+    auto                     cfg = CuriosConfig::fromJson(badTypes, &warnings);
+    assert(cfg.schemaVersion == 1);
+    assert(cfg.dropAccessoriesOnDeath == false);
+    assert(cfg.allowRightClickEquip == true);
+    assert(cfg.openMenuKeyVk == 0x4B);
+    assert(cfg.enableClientOverlay == true);
+    assert(cfg.showEquippedHud == false);
+    assert(cfg.panelSide == "left");
+    assert(cfg.maxVisibleSlots == 8);
+    assert(cfg.buttonOffsetX == 0 && cfg.buttonOffsetY == 0);
+    assert(cfg.panelOffsetX == 0 && cfg.panelOffsetY == 0);
+    assert(cfg.slotOverrides.size() == 1);
+    assert(cfg.slotOverrides.at("feet") == 2u);
+    assert(warnings.size() >= 12);
+
+    // Non-object slotOverrides and non-object root must not throw
+    std::vector<std::string> w2;
+    auto                     cfg2 = CuriosConfig::fromJson(nlohmann::json{{"slotOverrides", "not_object"}}, &w2);
+    assert(cfg2.slotOverrides.empty() && !w2.empty());
+
+    std::vector<std::string> w3;
+    auto                     cfg3 = CuriosConfig::fromJson(nlohmann::json::array({1, 2, 3}), &w3);
+    assert(cfg3.openMenuKeyVk == 0x4B && !w3.empty());
+
+    // File-level loadOrCreate with type mismatch and with broken JSON syntax
+    auto            tmpDir = std::filesystem::temp_directory_path() / "levicurios_unit_test_config";
+    std::error_code ec;
+    std::filesystem::remove_all(tmpDir, ec);
+    std::filesystem::create_directories(tmpDir, ec);
+
+    auto typedPath = tmpDir / "typed_bad.json";
+    {
+        std::ofstream out(typedPath, std::ios::binary | std::ios::trunc);
+        out << R"({"openMenuKeyVk":"K","enableClientOverlay":"true","panelSide":"right"})";
+    }
+    std::vector<std::string> fileWarnings;
+    auto                     loadedTyped = CuriosConfig::loadOrCreate(typedPath, &fileWarnings);
+    assert(loadedTyped.openMenuKeyVk == 0x4B);
+    assert(loadedTyped.enableClientOverlay == true);
+    assert(loadedTyped.panelSide == "right");
+    assert(fileWarnings.size() == 2);
+
+    auto brokenPath = tmpDir / "broken.json";
+    {
+        std::ofstream out(brokenPath, std::ios::binary | std::ios::trunc);
+        out << "{ not valid json";
+    }
+    std::vector<std::string> brokenWarnings;
+    auto                     loadedBroken = CuriosConfig::loadOrCreate(brokenPath, &brokenWarnings);
+    assert(loadedBroken.openMenuKeyVk == 0x4B);
+    assert(!brokenWarnings.empty());
+
+    std::filesystem::remove_all(tmpDir, ec);
+}
+
+void testPacketActionJsonTypeMismatch() {
+    // Exact review reproducers: must never throw and must be rejected
+    auto r1 = jsonutil::parseClientAction(nlohmann::json{{"action", 1}});
+    assert(!r1.valid && !r1.error.empty());
+
+    auto r2 = jsonutil::parseClientAction(nlohmann::json{{"action", "equip_inv"}, {"invSlot", "x"}});
+    assert(!r2.valid && !r2.error.empty());
+
+    auto r3 = jsonutil::parseClientAction(nlohmann::json{{"action", "equip_inv"}, {"invSlot", 0}, {"slotType", 123}});
+    assert(!r3.valid && !r3.error.empty());
+
+    auto r4 = jsonutil::parseClientAction(nlohmann::json{{"action", "equip_inv"}, {"invSlot", 0}, {"slotIndex", "0"}});
+    assert(!r4.valid && !r4.error.empty());
+
+    auto r5 = jsonutil::parseClientAction(nlohmann::json{{"action", "equip_inv"}, {"invSlot", 0}, {"quiet", "yes"}});
+    assert(!r5.valid && !r5.error.empty());
+
+    auto r6 = jsonutil::parseClientAction(nlohmann::json{{"action", "unequip"}, {"slot", 42}});
+    assert(!r6.valid && !r6.error.empty());
+
+    auto r7 = jsonutil::parseClientAction(nlohmann::json{{"action", "unequip_to_cursor"}, {"slot", nullptr}});
+    assert(!r7.valid && !r7.error.empty());
+
+    auto r8 = jsonutil::parseClientAction(nlohmann::json{{"action", "toggle"}, {"slot", true}});
+    assert(!r8.valid && !r8.error.empty());
+
+    auto r9 = jsonutil::parseClientAction(nlohmann::json::array({1, 2}));
+    assert(!r9.valid && !r9.error.empty());
+
+    auto r10 = jsonutil::parseClientAction(nlohmann::json{{"action", "unknown_op"}});
+    assert(!r10.valid && !r10.error.empty());
+
+    // Valid actions still parse accurately
+    auto ok1 = jsonutil::parseClientAction(nlohmann::json{
+        {"action",        "equip_inv"},
+        {"invSlot",       3          },
+        {"slotType",      "feet"     },
+        {"slotIndex",     0          },
+        {"onlyIfEmpty",   false      },
+        {"quiet",         true       },
+        {"pickUpSwapped", true       },
+    });
+    assert(ok1.valid && ok1.action == "equip_inv" && ok1.invSlot == 3 && ok1.slotType == "feet" && ok1.slotIndex == 0);
+    assert(!ok1.onlyIfEmpty && ok1.quiet && ok1.pickUpSwapped);
+
+    auto ok2 = jsonutil::parseClientAction(nlohmann::json{{"action", "unequip"}, {"slot", "feet:0"}, {"quiet", true}});
+    assert(ok2.valid && ok2.action == "unequip" && ok2.slot == "feet:0" && ok2.quiet);
+
+    auto ok3 = jsonutil::parseClientAction(nlohmann::json{{"action", "request_sync"}});
+    assert(ok3.valid && ok3.action == "request_sync");
+}
+
+void testSyncPayloadAndLoadoutTypeMismatch() {
+    nlohmann::json badSync = {
+        {"slots",
+         nlohmann::json::array({
+             123,
+             {
+                 {"slot", "feet:0"},
+                 {"slotType", "feet"},
+                 {"slotIndex", "zero"},
+                 {"label", 99},
+                 {"itemId", 456},
+                 {"enabled", "yes"},
+                 {"toggle", 1},
+             },
+             {
+                 {"slot", "head:0"},
+                 {"slotType", "head"},
+                 {"slotIndex", 0},
+                 {"itemId", "artifacts:snorkel"},
+                 {"enabled", false},
+                 {"toggle", true},
+             },
+         })},
+        {"bagItems",
+         nlohmann::json::array({
+             {{"invSlot", "0"}, {"itemId", "artifacts:snorkel"}, {"compatibleSlots", nlohmann::json::array({1, "head"})}},
+             {{"invSlot", 2}, {"itemId", "artifacts:flippers"}, {"compatibleSlots", nlohmann::json::array({"feet", 9})}},
+         })},
+        {"pickUpInvSlot", "bad"},
+        {"pickUpItemId",  777  },
+    };
+
+    std::vector<std::string> warnings;
+    auto                     parsed = jsonutil::parseSyncPayload(badSync, &warnings);
+    assert(parsed.valid);
+    assert(!warnings.empty());
+    assert(parsed.slots.size() == 2);
+    assert(!parsed.slots[0].occupied && parsed.slots[0].slotIndex == 0u && parsed.slots[0].enabled == true);
+    assert(parsed.slots[1].occupied && parsed.slots[1].itemId == "artifacts:snorkel" && !parsed.slots[1].enabled);
+    assert(parsed.bag.size() == 1 && parsed.bag[0].invSlot == 2 && parsed.bag[0].compatibleSlots.size() == 1);
+    assert(!parsed.pickUpInvSlot.has_value());
+
+    // Non-object sync payload
+    std::vector<std::string> w2;
+    auto                     parsed2 = jsonutil::parseSyncPayload(nlohmann::json::array(), &w2);
+    assert(!parsed2.valid && !w2.empty());
+
+    // Malformed PlayerLoadout JSON
+    nlohmann::json badLoadout = {
+        {"slots",
+         {
+             {"head:0", {{"itemId", 123}, {"enabled", "yes"}, {"snbt", 999}}},
+             {"feet:0", {{"itemId", "artifacts:flippers"}, {"enabled", "bad"}, {"snbt", 42}}},
+         }},
+    };
+    auto lo = PlayerLoadout::fromJson(badLoadout);
+    assert(lo.get("head", 0) == nullptr);
+    assert(lo.get("feet", 0) != nullptr && lo.get("feet", 0)->itemId == "artifacts:flippers");
+    assert(lo.get("feet", 0)->enabled == true && lo.get("feet", 0)->snbt.empty());
+}
+
 } // namespace
 
 int main() {
@@ -220,6 +410,9 @@ int main() {
     testRegistryResolutionAndUnregister();
     testLoadoutEquipToggleAndDormantProtection();
     testConfigBackwardCompat();
+    testConfigTypeMismatchAndMalformedFile();
+    testPacketActionJsonTypeMismatch();
+    testSyncPayloadAndLoadoutTypeMismatch();
     testPlayerStoreWorldIsolation();
     testPublicHeaderCompileAndNullSafety();
     std::cout << "All LeviCurios core tests passed!\n";

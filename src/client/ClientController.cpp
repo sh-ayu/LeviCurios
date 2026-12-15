@@ -4,10 +4,13 @@
 
 #include "client/CuriosOverlay.h"
 #include "client/InventoryBridge.h"
+#include "core/JsonUtil.h"
 #include "game/CuriosManager.h"
+#include "mod/Entry.h"
 #include "net/Packets.h"
 
 #include <cstdint>
+#include <exception>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -69,37 +72,47 @@ void resetClientState() {
 } // namespace
 
 void onSyncPacketFromServer(nlohmann::json const& payload) {
-    std::vector<ClientEquippedEntry> next;
-    if (auto it = payload.find("slots"); it != payload.end() && it->is_array()) {
-        for (auto const& entry : *it) {
-            if (!entry.is_object()) continue;
-            auto itemId = entry.value("itemId", std::string{});
-            if (itemId.empty()) continue;
+    try {
+        std::vector<std::string> warnings;
+        auto                     parsed = core::jsonutil::parseSyncPayload(payload, &warnings);
+        if (!warnings.empty()) {
+            auto& logger = LeviCuriosMod::getInstance().getSelf().getLogger();
+            for (auto const& w : warnings) {
+                logger.warn("Malformed levicurios:sync payload: {}", w);
+            }
+        }
+        if (!parsed.valid) return;
+
+        std::vector<ClientEquippedEntry> next;
+        next.reserve(parsed.slots.size());
+        for (auto const& slot : parsed.slots) {
+            if (!slot.occupied) continue;
             next.push_back(ClientEquippedEntry{
-                entry.value("slotType", std::string{}),
-                entry.value("slotIndex", 0u),
-                std::move(itemId),
-                entry.value("enabled", true),
+                slot.slotType,
+                slot.slotIndex,
+                slot.itemId,
+                slot.enabled,
             });
         }
-    }
-    {
-        std::lock_guard lock(gSyncMutex);
-        gSynced   = true;
-        gEquipped = std::move(next);
-    }
-    if (payload.contains("pickUpInvSlot") && payload.contains("pickUpItemId")) {
-        int         slot = payload.value("pickUpInvSlot", -1);
-        std::string id   = payload.value("pickUpItemId", std::string{});
-        if (slot >= 0 && !id.empty()) {
-            InventoryBridge::instance().queuePickUpFromInvSlot(slot, std::move(id));
+        {
+            std::lock_guard lock(gSyncMutex);
+            gSynced   = true;
+            gEquipped = std::move(next);
+        }
+        if (parsed.pickUpInvSlot.has_value() && !parsed.pickUpItemId.empty()) {
+            InventoryBridge::instance().queuePickUpFromInvSlot(*parsed.pickUpInvSlot, parsed.pickUpItemId);
         } else {
             InventoryBridge::instance().clearHiddenVisualSlot();
         }
-    } else {
-        InventoryBridge::instance().clearHiddenVisualSlot();
+        ui::updateOverlaySyncState(payload);
+    } catch (std::exception const& e) {
+        LeviCuriosMod::getInstance().getSelf().getLogger().warn(
+            "Exception in onSyncPacketFromServer: {}",
+            e.what()
+        );
+    } catch (...) {
+        LeviCuriosMod::getInstance().getSelf().getLogger().warn("Unknown exception in onSyncPacketFromServer");
     }
-    ui::updateOverlaySyncState(payload);
 }
 
 bool isClientSynced() {

@@ -1,5 +1,8 @@
 #include "mod/Entry.h"
 
+#include <string>
+#include <vector>
+
 #include "core/CuriosConfig.h"
 #include "game/CuriosCommands.h"
 #include "game/CuriosEvents.h"
@@ -23,7 +26,11 @@ bool LeviCuriosMod::load() {
     auto& logger  = getSelf().getLogger();
     auto  dataDir = getSelf().getDataDir();
 
-    auto cfg = core::CuriosConfig::loadOrCreate(dataDir / "config.json");
+    std::vector<std::string> configWarnings;
+    auto cfg = core::CuriosConfig::loadOrCreate(dataDir / "config.json", &configWarnings);
+    for (auto const& w : configWarnings) {
+        logger.warn("config.json: {}", w);
+    }
     game::CuriosManager::instance().init(dataDir, cfg);
 
     logger.info(

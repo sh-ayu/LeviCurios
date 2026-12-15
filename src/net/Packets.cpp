@@ -1,6 +1,8 @@
 #include "net/Packets.h"
+#include "mod/Entry.h"
 
 #include <atomic>
+#include <exception>
 #include <mutex>
 
 #include "ll/api/network/packet/PacketRegistrar.h"
@@ -24,14 +26,32 @@ public:
         ll::network::PacketSide,
         ll::network::Packet const& packet
     ) const override {
-        auto const& pkt = static_cast<HelloPacket const&>(packet);
-        if (!pkt.isValid()) return;
-        ServerPacketCallback cb;
-        {
-            std::lock_guard lock(gHandlerMutex);
-            cb = gOnHello;
+        try {
+            auto const& pkt = static_cast<HelloPacket const&>(packet);
+            if (!pkt.isValid()) {
+                LeviCuriosMod::getInstance().getSelf().getLogger().warn(
+                    "Dropped invalid levicurios:hello packet (version={}, bodyType={})",
+                    pkt.version,
+                    pkt.body.type_name()
+                );
+                return;
+            }
+            ServerPacketCallback cb;
+            {
+                std::lock_guard lock(gHandlerMutex);
+                cb = gOnHello;
+            }
+            if (cb) cb(netId, pkt.body);
+        } catch (std::exception const& e) {
+            LeviCuriosMod::getInstance().getSelf().getLogger().warn(
+                "Exception while handling levicurios:hello packet: {}",
+                e.what()
+            );
+        } catch (...) {
+            LeviCuriosMod::getInstance().getSelf().getLogger().warn(
+                "Unknown exception while handling levicurios:hello packet"
+            );
         }
-        if (cb) cb(netId, pkt.body);
     }
 };
 
@@ -43,14 +63,32 @@ public:
         ll::network::PacketSide,
         ll::network::Packet const& packet
     ) const override {
-        auto const& pkt = static_cast<ActionPacket const&>(packet);
-        if (!pkt.isValid()) return;
-        ServerPacketCallback cb;
-        {
-            std::lock_guard lock(gHandlerMutex);
-            cb = gOnAction;
+        try {
+            auto const& pkt = static_cast<ActionPacket const&>(packet);
+            if (!pkt.isValid()) {
+                LeviCuriosMod::getInstance().getSelf().getLogger().warn(
+                    "Dropped invalid levicurios:action packet (version={}, bodyType={})",
+                    pkt.version,
+                    pkt.body.type_name()
+                );
+                return;
+            }
+            ServerPacketCallback cb;
+            {
+                std::lock_guard lock(gHandlerMutex);
+                cb = gOnAction;
+            }
+            if (cb) cb(netId, pkt.body);
+        } catch (std::exception const& e) {
+            LeviCuriosMod::getInstance().getSelf().getLogger().warn(
+                "Exception while handling levicurios:action packet: {}",
+                e.what()
+            );
+        } catch (...) {
+            LeviCuriosMod::getInstance().getSelf().getLogger().warn(
+                "Unknown exception while handling levicurios:action packet"
+            );
         }
-        if (cb) cb(netId, pkt.body);
     }
 };
 
@@ -62,14 +100,32 @@ public:
         ll::network::PacketSide,
         ll::network::Packet const& packet
     ) const override {
-        auto const& pkt = static_cast<SyncStatePacket const&>(packet);
-        if (!pkt.isValid()) return;
-        ClientPacketCallback cb;
-        {
-            std::lock_guard lock(gHandlerMutex);
-            cb = gOnSync;
+        try {
+            auto const& pkt = static_cast<SyncStatePacket const&>(packet);
+            if (!pkt.isValid()) {
+                LeviCuriosMod::getInstance().getSelf().getLogger().warn(
+                    "Dropped invalid levicurios:sync packet (version={}, bodyType={})",
+                    pkt.version,
+                    pkt.body.type_name()
+                );
+                return;
+            }
+            ClientPacketCallback cb;
+            {
+                std::lock_guard lock(gHandlerMutex);
+                cb = gOnSync;
+            }
+            if (cb) cb(pkt.body);
+        } catch (std::exception const& e) {
+            LeviCuriosMod::getInstance().getSelf().getLogger().warn(
+                "Exception while handling levicurios:sync packet: {}",
+                e.what()
+            );
+        } catch (...) {
+            LeviCuriosMod::getInstance().getSelf().getLogger().warn(
+                "Unknown exception while handling levicurios:sync packet"
+            );
         }
-        if (cb) cb(pkt.body);
     }
 };
 
