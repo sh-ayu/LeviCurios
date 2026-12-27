@@ -1,5 +1,9 @@
 #include "client/NativePainter.h"
 
+#include "mod/LLCompat.h"
+
+using llcompat::raw;
+
 #ifdef LEVI_CURIOS_CLIENT
 
 #include <algorithm>
@@ -26,12 +30,21 @@ namespace {
 
 mce::Color toMce(UiColor c) noexcept { return mce::Color{c.r, c.g, c.b, c.a}; }
 
+RectangleArea makeArea(float x0, float x1, float y0, float y1) noexcept {
+    RectangleArea area;
+    area._x0 = x0;
+    area._x1 = x1;
+    area._y0 = y0;
+    area._y1 = y1;
+    return area;
+}
+
 RectangleArea toArea(UiRect r) noexcept {
     float x0 = std::floor(r.x);
     float y0 = std::floor(r.y);
     float x1 = std::floor(r.x + r.w);
     float y1 = std::floor(r.y + r.h);
-    return RectangleArea{x0, x1, y0, y1};
+    return makeArea(x0, x1, y0, y1);
 }
 
 HashedString const& fillMat() {
@@ -66,8 +79,8 @@ NativePainter::~NativePainter() {
 
 UiRect NativePainter::screenSize() const {
     auto gui = mCtx.mClient.getGuiData();
-    auto sz  = gui->mScreenSizeData->clientUIScreenSize;
-    return {0.0f, 0.0f, sz->x, sz->y};
+    auto sz  = raw(gui->mScreenSizeData).clientUIScreenSize;
+    return {0.0f, 0.0f, raw(sz).x, raw(sz).y};
 }
 
 float NativePainter::textWidth(std::string_view text, float scale) const {
@@ -313,7 +326,7 @@ void NativePainter::flushText() {
             al = ::ui::TextAlignment::Right;
             if (t.maxW <= 0.0f) x0 -= w;
         }
-        RectangleArea    area{std::floor(x0), std::floor(x0 + w), std::floor(t.y), std::floor(t.y + lineHeight(t.scale) + 2.0f)};
+        RectangleArea    area = makeArea(std::floor(x0), std::floor(x0 + w), std::floor(t.y), std::floor(t.y + lineHeight(t.scale) + 2.0f));
         TextMeasureData  measure{t.scale, 0.0f, t.shadow, false, false, al};
         CaretMeasureData caret{-1, false};
         mCtx.drawText(font, area, t.text, toMce(t.color), t.color.a, al, measure, caret);

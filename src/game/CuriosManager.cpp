@@ -3,6 +3,7 @@
 #include "core/JsonUtil.h"
 #include "mod/Entry.h"
 #include "net/Packets.h"
+#include "mod/LLCompat.h"
 
 #include <algorithm>
 #include <exception>
@@ -24,6 +25,8 @@
 #include "mc/world/level/BlockSource.h"
 #include "mc/world/level/Level.h"
 #include "mc/world/level/Spawner.h"
+
+using llcompat::raw;
 
 namespace levicurios::game {
 
@@ -535,7 +538,7 @@ bool CuriosManager::equipFromInventorySlot(
     ::ItemStack stack      = inv.getItem(invSlot).clone();
     if (stack.isNull()) {
         // Fallback if client's Place request is still in flight and item sits in PlayerUI cursor slot.
-        auto const& uiCur = player.mPlayerUIContainer->getItem(static_cast<int>(::PlayerUISlot::CursorSelected));
+        auto const& uiCur = raw(player.mPlayerUIContainer).getItem(static_cast<int>(::PlayerUISlot::CursorSelected));
         if (!uiCur.isNull() && uiCur.mCount > 0) {
             stack      = uiCur.clone();
             fromCursor = true;

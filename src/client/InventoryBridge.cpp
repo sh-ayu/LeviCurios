@@ -4,6 +4,7 @@
 
 #include "mod/Entry.h"
 #include "net/Packets.h"
+#include "mod/LLCompat.h"
 
 #include <chrono>
 #include <thread>
@@ -15,6 +16,8 @@
 #include "mc/client/gui/screens/controllers/CraftingScreenController.h"
 #include "mc/world/containers/SlotData.h"
 #include "mc/world/item/ItemStack.h"
+
+using llcompat::raw;
 
 namespace levicurios::client {
 
@@ -37,7 +40,7 @@ int mapCollectionToPlayerInvSlot(std::string const& collection, int index) noexc
 bool readCursorItem(ContainerScreenController& ctrl, std::string& outId, int& outCount) noexcept {
     try {
         auto const& cursorSlot = ContainerScreenController::mCursorSlotData();
-        auto const& cursorItem = ctrl._getItemStack(cursorSlot.mCollectionName.get(), cursorSlot.mCollectionIndex);
+        auto const& cursorItem = ctrl._getItemStack(raw(cursorSlot.mCollectionName), cursorSlot.mCollectionIndex);
         if (!cursorItem.isNull() && cursorItem.mCount > 0) {
             outId    = cursorItem.getTypeName();
             outCount = static_cast<int>(cursorItem.mCount);

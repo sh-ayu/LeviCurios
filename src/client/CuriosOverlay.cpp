@@ -9,6 +9,7 @@
 #include "game/CuriosManager.h"
 #include "mod/Entry.h"
 #include "net/Packets.h"
+#include "mod/LLCompat.h"
 
 #include <algorithm>
 #include <atomic>
@@ -47,6 +48,8 @@
 #include "mc/client/gui/screens/UIScene.h"
 #include "mc/client/renderer/screen/MinecraftUIRenderContext.h"
 #include "mc/deps/input/MouseAction.h"
+
+using llcompat::raw;
 
 namespace levicurios::client::ui {
 
@@ -161,7 +164,7 @@ bool isOverlayForegroundControl(::UIControl const* ctrl) noexcept {
     std::shared_ptr<::UIControl> holder;
     int                          hop = 0;
     while (ctrl && hop++ < 16) {
-        auto const& name = ctrl->mName.get();
+        auto const& name = raw(ctrl->mName);
         if (name == "inventory_selected_icon_button" || name == "flying_item_renderer") {
             return true;
         }
@@ -172,13 +175,13 @@ bool isOverlayForegroundControl(::UIControl const* ctrl) noexcept {
 }
 
 bool batchContainsOverlayForeground(::ComponentRenderBatch const& batch) noexcept {
-    for (auto* c : batch.mCustomRenderInstances.get()) {
+    for (auto* c : raw(batch.mCustomRenderInstances)) {
         if (c && isOverlayForegroundControl(&c->mOwner)) return true;
     }
-    for (auto* s : batch.mSpriteInstances.get()) {
+    for (auto* s : raw(batch.mSpriteInstances)) {
         if (s && isOverlayForegroundControl(&s->mOwner)) return true;
     }
-    for (auto* t : batch.mTextInstances.get()) {
+    for (auto* t : raw(batch.mTextInstances)) {
         if (t && isOverlayForegroundControl(&t->mOwner)) return true;
     }
     return false;
@@ -315,17 +318,17 @@ struct InventoryAnchors {
 
 std::optional<UiRect> readControlRect(::UIControl const* ctrl) {
     if (!ctrl || !ctrl->mIsVisibleInTree) return std::nullopt;
-    auto sz = ctrl->mSize.get();
+    auto sz = raw(ctrl->mSize);
     if (sz.x <= 1.0f || sz.y <= 1.0f) return std::nullopt;
 
     glm::vec2 pos{0.0f, 0.0f};
     if (!ctrl->mCachedPositionDirty) {
-        pos = ctrl->mCachedPosition.get();
+        pos = raw(ctrl->mCachedPosition);
     } else {
         ::UIControl const* cur = ctrl;
         int                hop = 0;
         while (cur && hop++ < 32) {
-            pos += cur->mParentRelativePosition.get();
+            pos += raw(cur->mParentRelativePosition);
             auto parent = cur->mParent.lock();
             cur         = parent.get();
         }
@@ -657,11 +660,11 @@ void flushPendingCuriosBeforeForeground(::MinecraftUIRenderContext& ctx) {
     if (!gPendingFrame.active || gPendingFrame.rendered || gPendingFrame.inSharedMesh) return;
     if (gPendingFrame.ctx != &ctx || !gPendingFrame.view) return;
     // Never interleave with pending vanilla batches or active stencil masks
-    if (!ctx.mImagesToDraw->empty() || !ctx.mTextToDraw->empty()) return;
+    if (!raw(ctx.mImagesToDraw).empty() || !raw(ctx.mTextToDraw).empty()) return;
     if (ctx.mStencilRef != 0) return;
 
     gPendingFrame.rendered = true;
-    auto prevSavedClip     = ctx.mSavedOriginalClippingRectangle.get();
+    auto prevSavedClip     = raw(ctx.mSavedOriginalClippingRectangle);
     ctx.saveCurrentClippingRectangle();
     ctx.setFullClippingRectangle();
     {
@@ -673,7 +676,7 @@ void flushPendingCuriosBeforeForeground(::MinecraftUIRenderContext& ctx) {
         painter.flushAll();
     }
     ctx.restoreSavedClippingRectangle();
-    ctx.mSavedOriginalClippingRectangle.get() = prevSavedClip;
+    raw(ctx.mSavedOriginalClippingRectangle) = prevSavedClip;
 }
 
 #pragma clang diagnostic push
